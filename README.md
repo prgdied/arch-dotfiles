@@ -128,7 +128,8 @@ Unattended installs: copy `install/answers.example.conf`, fill it in, then run
   (gestures, the action sheet, every controller button, settings).
 - **Tablets, Home Assistant panels, voice:** [TABLET.md](TABLET.md). Read it before installing on a tablet.
 - **Changing the bar and panels:** [QUICKSHELL.md](QUICKSHELL.md)
-- **Font:** rofi > Scripts > *System Font* changes it everywhere.
+- **Font:** rofi > Scripts > *System Font* changes it in the bar and panels, lock screen, rofi, terminal,
+  Dolphin and other Qt apps. Firefox and other GTK apps keep their own font.
 - **Packages:** everything it installs, official repos vs AUR, in [PACKAGES.md](PACKAGES.md)
 - **Updating:** rofi **Update** updates the system and then (asks first) pulls the latest dotfiles
   from this repo with `chezmoi update`; chezmoi asks before overwriting a file you changed

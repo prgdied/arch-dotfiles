@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One font for the whole desktop: bar and panels, lock screen, rofi, terminals, Dolphin and other Qt apps, GTK apps.
+# One font for the desktop: bar and panels, lock screen, rofi, the terminal (foot), Dolphin and other Qt apps.
+# Firefox and other GTK apps keep their own font: they share one setting (gsettings font-name), so it isn't touched here.
 #   System Font            pick from a list
 #   System Font "NAME"     set it directly          System Font --current    say which one is set
 # The bar changes at once, rofi the next time it opens; open apps and terminals when they are started again.
@@ -37,8 +38,4 @@ cat > "$conf.new" <<XML
 </fontconfig>
 XML
 cat "$conf.new" > "$conf"; rm -f "$conf.new"      # same file, so the bar notices
-if command -v gsettings >/dev/null; then          # GTK apps change while open
-    gsettings set org.gnome.desktop.interface font-name "$real 10"
-    gsettings set org.gnome.desktop.interface monospace-font-name "$real 11"
-fi
 say "$real. Open apps and terminals change when you start them again."
