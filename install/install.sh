@@ -581,6 +581,11 @@ fi
 
 # keymap before pacstrap: mkinitcpio runs during it and warns when vconsole.conf is missing
 install -Dm644 /dev/stdin "$MNT/etc/vconsole.conf" <<<"KEYMAP=$KEYMAP"
+# Sunshine's package loads these two modules when it is installed. That can't work before the new system has
+# booted ("modprobe: FATAL", "command failed to execute correctly"), so skip them until the packages are in.
+# Not in /etc/modprobe.d: mkinitcpio would copy the rule into the boot image.
+skip_modules="$MNT/usr/local/lib/modprobe.d/arch-installer.conf"
+install -Dm644 /dev/stdin "$skip_modules" <<<$'install uinput /bin/true\ninstall uhid /bin/true'
 info "Installing ${#pkgs[@]} packages (pacstrap)"
 pacstrap -K -C "$pacstrap_conf" "$MNT" "${pkgs[@]}"
 genfstab -U "$MNT" >> "$MNT/etc/fstab"
@@ -893,6 +898,7 @@ if (( ${#aur[@]} )); then
     rm -f "$MNT/etc/sudoers.d/99-installer"
     for p in "${rest[@]}"; do in_chroot "pacman -Q $p" >/dev/null 2>&1 || aur_failed+=("$p"); done
 fi
+rm -f "$skip_modules"; rmdir --ignore-fail-on-non-empty "${skip_modules%/*}"
 
 # ---------------------------------------------------------------- dotfiles + theme
 info "Applying dotfiles from $DOTFILES_REPO"
