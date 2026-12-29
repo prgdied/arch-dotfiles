@@ -47,7 +47,8 @@ and voice sections**; those are starting points, not finished features.
 - Wi-Fi: tap the network icon in the bar. The keyboard comes up for the password.
 - Text too small or too big: set the screen's scale. Umbriel: `[output.NAME]` in `~/.config/umbriel/config.toml` (names:
   `umbriel outputs`). niri: an `output` block in `~/.config/niri/config.kdl` (`niri msg outputs`).
-- There is **no automatic screen rotation**.
+- **The screen turns with the tablet** while touch mode is on, in niri and Umbriel, if it has a rotation sensor. Keep it still:
+  `~/scripts/touch-mode.sh set AUTOROTATE off`. Tested in virtual machines with a simulated sensor, not yet on a real tablet.
 
 ### Useful settings
 | Command | Does |
@@ -56,6 +57,7 @@ and voice sections**; those are starting points, not finished features.
 | `~/scripts/touch-mode.sh set BAR_SCALE 2` | bigger bar (1, 1.5, 2) |
 | `~/scripts/touch-mode.sh set OSK_SIZE full` | phone-style keyboard (small, large, full) |
 | `~/scripts/touch-mode.sh set OSK_RESERVE on` | keyboard pushes windows up instead of covering them |
+| `~/scripts/touch-mode.sh set AUTOROTATE off` | screen stays in its normal position |
 | `~/scripts/touch-mode.sh set EDGE wide` | easier edge swipes |
 | `~/scripts/touch-mode.sh binds` | change what a gesture does, including your own command |
 
@@ -78,6 +80,7 @@ on-screen keyboard (Keyboard.qml, KeyGrid.qml)      -> inputd.py -> virtual keyb
 | `home/scripts/executable_touch-mode.sh` | on/off, settings, starts the gesture programs |
 | `home/scripts/input/executable_binds.py` | every gesture and what it does |
 | `home/scripts/input/executable_touchtap.py` | multi-finger taps (lisgd has none) |
+| `home/scripts/input/executable_autorotate.py` | turns the screen with the device (iio-sensor-proxy) |
 | `home/scripts/input/executable_inputd.py` | types for the on-screen keyboard |
 | `home/private_dot_config/quickshell/TouchSheet.qml` | the ☰ action sheet |
 | `home/private_dot_config/quickshell/Keyboard.qml`, `KeyGrid.qml` | the keyboard, its keys and layout |
@@ -130,6 +133,8 @@ Nothing for voice is built in yet. Home Assistant's **Assist** has separate part
 ## Problems
 | Problem | Try |
 |---|---|
+| Screen doesn't turn | `monitor-sensor --accel` shows what the sensor says while you turn it ("No accelerometer": Linux doesn't see one). Log: `$XDG_RUNTIME_DIR/touch-mode/rotate.log` |
+| Screen turns the wrong way | the sensor is mounted differently and needs a `hwdb` entry (`ACCEL_MOUNT_MATRIX`, see `/usr/lib/udev/hwdb.d/60-sensor.hwdb`) |
 | No swipes | is `lisgd` installed and touch mode on? `~/scripts/touch-mode.sh status`, then `refresh` |
 | On-screen keyboard shows but types nothing | your user needs access to `/dev/uinput` (`/etc/udev/rules.d/60-uinput-user.rules`, written by the installer); restart |
 | A changed or new panel doesn't appear | `qs ipc call shell reload`; after adding a **new** `.qml` file, restart Quickshell |

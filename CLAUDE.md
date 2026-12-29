@@ -25,6 +25,6 @@ written once and then belong to the user; `.tmpl` files are templates (edit the 
 - Touch hardware differs. Measure (`python-evdev`, `lisgd.log`) before changing thresholds, and ask the user to try it on the real screen.
 
 ## Not built yet
-Home Assistant panels, voice, automatic screen rotation, an on-screen keyboard on the login screen. TABLET.md has suggestions, not tested code.
+Home Assistant panels, voice, an on-screen keyboard on the login screen. TABLET.md has suggestions, not tested code.
 
 This repository is generated from a private one, so pull requests can't be merged directly; describe the change in an issue, or work in a fork.

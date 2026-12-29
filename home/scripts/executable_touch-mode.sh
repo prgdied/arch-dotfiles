@@ -32,6 +32,9 @@
 #   GESTURES=on        off = ☰ and the sheet only (e.g. Moonlight trackpad mode: no touch events)
 #   EDGE=medium        edge-swipe zone: narrow (15% of the screen height), medium (22%), wide (28%)
 #   AUTOSTART=off      on = turn touch mode on at every login (niri runs "touch-mode.sh startup")
+#   AUTOROTATE=on      turn the built-in screen the way the device is held, while touch mode is on. Needs an
+#                      accelerometer (tablets, 2-in-1s) + iio-sensor-proxy; without one nothing happens.
+#                      Other screens never turn. Off (or touch mode off): back to the normal position
 #   TAP_FINGERS=3      fingers for the keyboard tap: 3, or 4 (stock Moonlight shows the phone keyboard on 3)
 #   OSK_SIZE=small     on-screen keyboard size: small, large, full (screen width); also its size key
 #   OSK_RESERVE=off    on-screen keyboard floats over windows (◐ = see-through); on = it pushes them up
@@ -49,7 +52,7 @@
 #   OUTPUT_SCALE_PORTRAIT=1    whole-screen scale (text, apps, everything) of the Sunshine dummy plug while
 #                              a phone streams upright: 1, 1.25, 1.5, 1.75, 2 (sunshine-prep.sh applies it)
 #   (auto-started touch mode is only turned off again by the thing that started it)
-# Env: TOUCH_DEVICE=/dev/input/eventN, TOUCH_OUTPUT=NAME override the auto-detection.
+# Env: TOUCH_DEVICE=/dev/input/eventN, TOUCH_OUTPUT=NAME, ROTATE_OUTPUT=NAME override the auto-detection.
 # Moonlight note: its mouse modes (touch = pointer, trackpad) send no touch events, so gestures
 # only work with native touch (Artemis "Multi-touch"); ☰ and the sheet work either way.
 
@@ -59,11 +62,11 @@ STATE=${XDG_RUNTIME_DIR:-/tmp}/touch-mode
 LISGD=$(command -v lisgd || echo "$HOME/.local/bin/lisgd")
 
 # ---------------------------------------------------------------- settings
-declare -A DEF=([SCREENS]=auto [HANDLE]=auto [BAR_SCALE]=1.5 [BAR_WIDGETS]=auto [GESTURES]=on [EDGE]=medium [AUTOSTART]=off [OSK_RESERVE]=off [OSK_SIZE]=small [TAP_FINGERS]=3
+declare -A DEF=([SCREENS]=auto [HANDLE]=auto [BAR_SCALE]=1.5 [BAR_WIDGETS]=auto [GESTURES]=on [EDGE]=medium [AUTOSTART]=off [AUTOROTATE]=on [OSK_RESERVE]=off [OSK_SIZE]=small [TAP_FINGERS]=3
                 [PAD_SHEET]=select [PAD_MOUSE]=start [PAD_AUTOSTART]=off [STREAM_AUTOSTART]=off [PAD_HYBRID]=on
                 [OSK_RESERVE_PORTRAIT]=same [BAR_SCALE_PORTRAIT]=2.2 [OUTPUT_SCALE_PORTRAIT]=1)
 declare -A OK=([HANDLE]="auto on off" [BAR_SCALE]="1 1.5 2" [BAR_WIDGETS]="auto hide show" [GESTURES]="on off"
-               [EDGE]="narrow medium wide" [AUTOSTART]="on off" [OSK_RESERVE]="off on" [OSK_SIZE]="small large full" [TAP_FINGERS]="3 4"
+               [EDGE]="narrow medium wide" [AUTOSTART]="on off" [AUTOROTATE]="on off" [OSK_RESERVE]="off on" [OSK_SIZE]="small large full" [TAP_FINGERS]="3 4"
                [PAD_SHEET]="select guide start off" [PAD_MOUSE]="start guide select off"
                [PAD_AUTOSTART]="off on" [STREAM_AUTOSTART]="off on" [PAD_HYBRID]="on off"
                [OSK_RESERVE_PORTRAIT]="same on off" [BAR_SCALE_PORTRAIT]="1.5 2 2.2 2.5 3"
@@ -167,13 +170,19 @@ is_on() { [[ -f $STATE/on ]]; }
 
 # ---------------------------------------------------------------- gestures
 gestures() {   # run lisgd on the touch device; wait for one to appear, restart if it goes away
-    local out=$1 s=$2 tf=${3:-3} w h
+    local out=$1 s=$2 tf=${3:-3} w h turn
     read -r w h < <(niri msg --json outputs | python3 -c "
 import json,sys; o=json.load(sys.stdin).get('$out') or {}
 m=(o.get('modes') or [{}])[o.get('current_mode') or 0]; print(m.get('width',1920), m.get('height',1080))")
     s=$(awk -v h="$h" -v p="$s" 'BEGIN { printf "%.2f", h * p / 100 / 50 }')   # lisgd -s = x 50 px
+    # autorotate.py writes here after turning the screen: restart lisgd at once
+    local idle; [[ -p $STATE/wake ]] || mkfifo "$STATE/wake"; exec {idle}<>"$STATE/wake"
     while true; do
         local dev devs now; dev=$(touch_device)
+        # lisgd reads the raw touchscreen: tell it how the screen is turned (its -o counts the other way round)
+        turn=$(niri msg --json outputs | python3 -c "
+import json,re,sys; o=json.load(sys.stdin).get('$out') or {}
+m=re.search(r'\d+', (o.get('logical') or {}).get('transform') or ''); print((4 - int(m[0]) // 90) % 4 if m else 0)")
         # the device list as it was when $dev was picked: a device that comes and goes while lisgd
         # starts (a test device, a short Sunshine stream) still counts as a change below
         devs=(/dev/input/event* /sys/class/input/input*); devs="${devs[*]}"
@@ -187,22 +196,22 @@ m=(o.get('modes') or [{}])[o.get('current_mode') or 0]; print(m.get('width',1920
             # gestures from binds.py (defaults + ~/.config/touch-mode/binds); a "none" isn't passed at all
             local -a g=(); local spec
             while IFS= read -r spec; do g+=(-g "$spec"); done < <(python3 "$HOME/scripts/input/binds.py" lisgd)
-            "$LISGD" -d "$dev" -w "$w" -h "$h" -s "$s" -t 60 -r 35 -m 1500 -v "${g[@]}" \
+            "$LISGD" -d "$dev" -o "${turn:-0}" -w "$w" -h "$h" -s "$s" -t 60 -r 35 -m 1500 -v "${g[@]}" \
                 >>"$STATE/lisgd.log" 2>&1 & local lp=$!
             # a new touchscreen (next stream) while this one is still there: move over to it. Checked
             # only when the set of input devices changes (a glob, no process per check)
-            local idle; exec {idle}<> <(:)
+            local woken=
             while kill -0 "$lp" 2>/dev/null; do
-                read -rt 3 -u "$idle" _ || true
+                read -rt 3 -u "$idle" _ && { woken=1; kill "$lp" 2>/dev/null; break; }
                 # /sys/class/input/inputN numbers are never reused: a touchscreen rebuilt under the same
                 # eventN (iptsd after suspend) still shows up as a change, so lisgd moves to the new one
                 now=(/dev/input/event* /sys/class/input/input*); now="${now[*]}"
                 # restart on any change (cheap, rare), or if the device is gone (lisgd keeps running on it)
                 [[ $now != "$devs" || ! -e $dev ]] && kill "$lp" 2>/dev/null
             done
-            exec {idle}<&-
             wait "$lp" 2>/dev/null
             kill "$tap" 2>/dev/null
+            [[ -n $woken ]] && continue
         fi
         sleep 2
     done
@@ -217,6 +226,23 @@ stop_gestures() {
     [[ -f $STATE/pid ]] && kill -- -"$(cat "$STATE/pid")" 2>/dev/null
     rm -f "$STATE/pid"
     pkill -u "$USER" -f "^$LISGD -d" 2>/dev/null
+}
+
+# ---------------------------------------------------------------- rotation
+panel() {   # the built-in screen, if it is one of touch mode's screens $1: the sensor turns with that one
+    [[ -n $ROTATE_OUTPUT ]] && { echo "$ROTATE_OUTPUT"; return; }
+    tr , '\n' <<<"$1" | grep -m1 -E '^(eDP|LVDS|DSI)'
+}
+start_rotate() {   # already running: leave it
+    local p; [[ $(get AUTOROTATE) == on ]] && command -v monitor-sensor >/dev/null && p=$(panel "$1") || return 0
+    [[ -f $STATE/rotate-pid ]] && kill -0 -- -"$(cat "$STATE/rotate-pid")" 2>/dev/null && return 0
+    setsid python3 "$HOME/scripts/input/autorotate.py" "$p" "$STATE" >>"$STATE/rotate.log" 2>&1 < /dev/null &
+    echo $! > "$STATE/rotate-pid"
+}
+stop_rotate() {   # and back to how the screen was before
+    [[ -f $STATE/rotate-pid ]] && kill -- -"$(cat "$STATE/rotate-pid")" 2>/dev/null
+    local o t; read -r o t 2>/dev/null < "$STATE/rotate-base" && niri msg output "$o" transform "$t" >/dev/null 2>&1
+    rm -f "$STATE/rotate-pid" "$STATE/rotate-base"
 }
 
 # ---------------------------------------------------------------- on / off
@@ -242,6 +268,7 @@ on() {
     local out; out=$(outputs)
     apply_shell "$out"
     start_gestures "$(primary "$out")"
+    start_rotate "$out"
     local dev g=""; dev=$(touch_device)
     if [[ $(get GESTURES) == off ]]; then g="Gestures off."
     elif [[ ! -x $LISGD ]]; then g="Gestures need lisgd (yay -S lisgd)."
@@ -251,7 +278,7 @@ on() {
 }
 off() {
     is_on || { note "Touch mode" "Already off"; return; }
-    stop_gestures
+    stop_gestures; stop_rotate
     qs ipc call touch setActive false "" >/dev/null 2>&1
     rm -rf "$STATE"
     note "Touch mode off" ""
@@ -260,7 +287,9 @@ refresh() {   # re-apply settings while on; never touches the output scale
     is_on || return 0
     local out; read -r out _ < "$STATE/on"
     [[ ${1:-} == screens ]] && out=$(outputs)   # SCREENS changed
+    [[ $(get AUTOROTATE) == on && -n $(panel "$out") ]] || stop_rotate
     stop_gestures; start_gestures "$(primary "$out")"
+    start_rotate "$out"
     apply_shell "$out"
 }
 
@@ -323,6 +352,8 @@ options() {
                 "Screens" "$(get SCREENS)" "auto = the touchscreen's screen, all, or pick displays"
             printf '  \e[1;36mh\e[0m  %-42s \e[1m%s\e[0m\n     \e[2m%s\e[0m\n' \
                 "☰ handle in the corner" "$(get HANDLE)" "auto = hidden where only a controller can reach it"
+            (( i == 0 )) && printf '  \e[1;36mr\e[0m  %-42s \e[1m%s\e[0m\n     \e[2m%s\e[0m\n' \
+                "Turn the screen with the device" "$(get AUTOROTATE)" "needs a rotation sensor (tablets, 2-in-1s); built-in screen only"
             (( i == 8 )) && printf '\n  \e[1;34mController\e[0m\n'
             printf '  \e[1;36m%s\e[0m  %-42s \e[1m%s\e[0m\n     \e[2m%s\e[0m\n' "${hot[$i]}" "${label[$k]}" "$(get "$k")" "${help[$k]}"
         done
@@ -340,6 +371,7 @@ options() {
             k|K) binds_menu ;;
             h|H) local hv=$(get HANDLE); case $hv in auto) hv=on ;; on) hv=off ;; *) hv=auto ;; esac
                  set_conf HANDLE "$hv"; refresh ;;
+            r|R) [[ $(get AUTOROTATE) == on ]] && set_conf AUTOROTATE off || set_conf AUTOROTATE on; refresh ;;
             t|T) is_on && off || on ;;
             q|Q|"") break ;;
         esac

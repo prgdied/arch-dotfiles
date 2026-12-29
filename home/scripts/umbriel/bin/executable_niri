@@ -6,7 +6,7 @@ directory first in PATH, so in that session they reach this file, which asks Umb
 answers in niri's format. Without a running Umbriel it hands over to the real /usr/bin/niri.
 
 Covers what this setup uses: outputs, workspaces, windows, focused-window, focused-output, layers,
-event-stream, output X mode|custom-mode|scale|on|off, and the actions in ACTIONS + act().
+event-stream, output X mode|custom-mode|scale|transform|on|off, and the actions in ACTIONS + act().
 Umbriel's window ids are 32 hex digits, niri's are numbers: num() keeps the first 52 bits (exact in
 JavaScript), wid() finds the window again.
 """
@@ -380,6 +380,9 @@ def set_output(name, args):
         return keep_left(name)
     if what == "scale":
         ask("config-set", args=[key + "scale", str(float(args[1]))])
+        return keep_left(name)
+    if what == "transform":
+        ask("config-set", args=[key + "transform", json.dumps(args[1])])
         return keep_left(name)
     die(f"output {what} is not translated")
 

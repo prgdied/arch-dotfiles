@@ -32,6 +32,10 @@ zip
 wget
 htop
 
+## touch: Touch screens (gestures for tablets, Steam Deck)
+# iio-sensor-proxy: rotation sensor, touch mode turns the screen with the device
+iio-sensor-proxy
+
 ## gaming: Gaming (Steam, MangoHud, Prism Launcher, Wine…)
 # full list below (Gamescope, Protontricks too)
 steam

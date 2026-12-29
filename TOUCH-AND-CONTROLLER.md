@@ -173,6 +173,7 @@ Options; opens full width). Changes apply right away.
 | Bar widgets | auto | hardware stats + weather on that bar: auto / hide / show |
 | Gestures | on | off = ☰ and the sheet only |
 | Edge zone | medium | how close to the edge 1-finger swipes must start |
+| Turn the screen with the device | on | built-in screen, only with a rotation sensor (`iio-sensor-proxy`); off = normal position |
 | Turn on at login | off | for tablets, Steam Deck, touchscreen laptops |
 | Keyboard tap fingers | 3 | 4 if a 3-finger tap opens your phone's own keyboard |
 | Keyboard pushes windows up | on | off = it floats over them |
