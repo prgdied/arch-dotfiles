@@ -144,3 +144,8 @@ installer lists by number (Enter = all, n = none, or the numbers you want; the p
 shown dimmed next to the name; answers file `APPS=all|none|id,id,...`).
 Add your own group by adding such a header and its packages. AUR packages are built with
 [yay](https://github.com/Jguer/yay).
+
+## License
+
+[MIT](LICENSE). Not covered: the visualizer effects in `home/private_dot_config/cava/shaders/`, which belong to
+their own authors (see the notes in those files), and the programs the installer downloads.

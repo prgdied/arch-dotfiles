@@ -22,11 +22,11 @@ THEME_FILE="$SCRIPT_DIR/themes/gruvbox-dark.json"
 OFFLINE_REPO="${OFFLINE_REPO:-/opt/offline-repo}"
 # Dotfiles source: a git URL or a local path to a git repo. The offline ISO sets this
 # to its bundled snapshot; the public repo's copy of this script has its URL filled in.
-DOTFILES_REPO="${DOTFILES_REPO:-https://github.com/prgdied/arch-niri-dotfiles.git}"
+DOTFILES_REPO="${DOTFILES_REPO:-https://github.com/prgdied/arch-dotfiles.git}"
 # Where installed systems pull dotfile updates from (chezmoi update / rofi "Update"). The ISOs
 # install from a bundled snapshot, so without this the new system's chezmoi would point at a path
 # that only existed on the USB stick. Filled in by export-public.sh like DOTFILES_REPO.
-DOTFILES_UPDATE_URL="${DOTFILES_UPDATE_URL:-https://github.com/prgdied/arch-niri-dotfiles.git}"
+DOTFILES_UPDATE_URL="${DOTFILES_UPDATE_URL:-https://github.com/prgdied/arch-dotfiles.git}"
 LOG=/tmp/install.log
 MNT=/mnt
 
