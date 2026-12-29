@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# Stopwatch, timers and alarms in one small window.
+#
+#   Enter                       stopwatch (P pause, Q quit)
+#   10m · 10 min · 90 seconds   timer: d/h/m/s, words or short ("1h30", "2 hours 15 min", "5 days")
+#   45                          a bare number = minutes
+#   7:30 · 7:30 pm · 19:05      alarm at that time, whenever it comes next (7:30 alone = the next
+#                               7:30, morning or evening; 07:30 = morning)
+#   add a label after it:       "25m pizza", "6:45 am leave for work"
+#   x                           cancel all pending · x2 = cancel pending #2
+#
+# Timers and alarms are systemd user timers (without systemd: a small background process each): they
+# still go off after this window is closed, and catch up after sleep, but not after a reboot or logout. When one is up: a notification that stays
+# until dismissed, with an alarm sound repeating until you click it (up to a minute).
+
+if (( BASH_VERSINFO[0] < 4 )); then echo "This needs bash 4 or newer (macOS: brew install bash)."; exit 1; fi
+
+ME=$(realpath "$0")
+JOBS_DIR=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/swtimer-$UID   # pending timers when there's no systemd
+
+# ── ringing (run by the systemd timer) ────────────────────────────────────────
+if [[ $1 == --wait ]]; then   # no systemd: wait here (wall clock in short steps: right after sleep too)
+    while (( (left = $2 - $(date +%s)) > 0 )); do sleep $(( left < 10 ? left : 10 )); done
+    rm -f "$3"; set -- --ring "$4" "$5"
+fi
+if [[ $1 == --ring ]]; then
+    label=${2:-"Time's up"}
+    sound=
+    for f in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /System/Library/Sounds/Glass.aiff \
+             /usr/share/sounds/freedesktop/stereo/complete.oga /usr/share/sounds/alsa/Front_Center.wav; do
+        [[ -f $f ]] && { sound=$f; break; }
+    done
+    # Plays as its own "Timer alarm" stream: change its volume in pwvucontrol (Playback tab) while it
+    # rings and PipeWire remembers it for next time. It starts at 50% the very first time.
+    props='{ "application.name": "Timer alarm", "media.name": "Timer alarm" }'
+    play() {   # the first player that is installed
+        if   command -v pw-play >/dev/null; then pw-play -P "$props" "$1"
+        elif command -v paplay  >/dev/null; then paplay "$1"
+        elif command -v ffplay  >/dev/null; then ffplay -nodisp -autoexit -loglevel quiet "$1"
+        elif command -v afplay  >/dev/null; then afplay "$1"
+        fi 2>/dev/null
+    }
+    ( for _ in $(seq 1 12); do [[ -n $sound ]] && play "$sound"; sleep 5; done ) &
+    ringer=$!
+    seeded=${XDG_STATE_HOME:-$HOME/.local/state}/timer-alarm-volume-set
+    if [[ ! -f $seeded ]] && command -v pw-dump >/dev/null; then
+        sleep 0.5
+        id=$(pw-dump 2>/dev/null | python3 -I -c 'import sys,json
+for o in json.load(sys.stdin):
+    if o.get("type","").endswith("Node") and o.get("info",{}).get("props",{}).get("application.name")=="Timer alarm": print(o["id"]); break')
+        [[ -n $id ]] && wpctl set-volume "$id" 0.5 && mkdir -p "${seeded%/*}" && touch "$seeded"
+    fi
+    # older or missing notify-send (no buttons): a plain notification, and it rings the full minute
+    if ! notify-send -a "Timer" -i alarm-symbolic -u critical --wait -A stop=Stop "$label" "$3" >/dev/null 2>&1; then
+        notify-send -u critical "$label" "$3" 2>/dev/null ||
+            osascript -e 'on run a' -e 'display notification (item 2 of a) with title (item 1 of a)' -e 'end run' \
+                "$label" "$3" 2>/dev/null
+        wait $ringer
+    fi
+    kill $ringer 2>/dev/null; pkill -P $ringer 2>/dev/null
+    exit 0
+fi
+
+# started without a terminal (rofi, a key): open one; in a terminal, run right here
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window" -s 600x380 -e shell "Stopwatch & Timer" "$0" "$@"
+fi
+
+# ── scheduling: systemd user timers, else one background process per timer ───
+[[ -z ${SWTIMER_NO_SYSTEMD:-} ]] && systemctl --user show-environment >/dev/null 2>&1 &&
+    command -v systemd-run >/dev/null && SYSTEMD=1
+[[ -n ${SYSTEMD:-} ]] || mkdir -p -m 700 "$JOBS_DIR"
+
+job_add() {   # epoch unit label text
+    if [[ -n ${SYSTEMD:-} ]]; then
+        systemd-run --user --quiet --unit="$2" --description="$1|$3" \
+            --on-calendar="@$1" --timer-property=AccuracySec=1s "$ME" --ring "$3" "$4"
+        return
+    fi
+    # its own session where possible, so closing the window can't take it along
+    local detach=(); command -v setsid >/dev/null && detach=(setsid)
+    ( trap '' HUP; IN_WINDOW=1 exec ${detach[@]+"${detach[@]}"} "$ME" --wait "$1" "$JOBS_DIR/$2" "$3" "$4" ) \
+        </dev/null >/dev/null 2>&1 &
+    printf '%s\t%s\t%s\n' "$1" "$!" "$3" > "$JOBS_DIR/$2"
+    disown
+}
+job_stop() {   # unit
+    if [[ -n ${SYSTEMD:-} ]]; then systemctl --user stop "$1.timer" 2>/dev/null; return; fi
+    local pid; pid=$(cut -f2 "$JOBS_DIR/$1" 2>/dev/null) || return 1
+    kill "$pid" 2>/dev/null; rm -f "$JOBS_DIR/$1"
+}
+when_fmt() { date -d "@$1" "$2" 2>/dev/null || date -r "$1" "$2"; }
+
+fmt() {   # seconds -> [Nd ]HH:MM:SS
+    local t=$1 d; (( t < 0 )) && t=0
+    d=$((t / 86400)); t=$((t % 86400))
+    (( d > 0 )) && printf "%dd " "$d"
+    printf "%02d:%02d:%02d" $((t / 3600)) $(((t % 3600) / 60)) $((t % 60))
+}
+human() {   # seconds -> "1 h 30 min" style, for labels
+    local t=$1 out=""
+    (( t >= 86400 )) && { out+="$((t / 86400)) d "; t=$((t % 86400)); }
+    (( t >= 3600 ))  && { out+="$((t / 3600)) h ";  t=$((t % 3600)); }
+    (( t >= 60 ))    && { out+="$((t / 60)) min ";  t=$((t % 60)); }
+    (( t > 0 ))      && out+="$t s "
+    echo "${out% }"
+}
+
+unit_secs() {   # unit word -> seconds per unit
+    case ${1,,} in
+        d|day|days)                              echo 86400 ;;
+        h|hr|hrs|hour|hours)                     echo 3600 ;;
+        m|min|mins|minute|minutes)               echo 60 ;;
+        s|sec|secs|second|seconds)               echo 1 ;;
+    esac
+}
+
+smaller() { case $1 in 86400) echo 3600 ;; 3600) echo 60 ;; *) echo 1 ;; esac; }
+
+# Parses a duration from the start of the words in WORDS[]. Sets DUR (seconds) and USED (words used).
+# "10m" "10 min" "1h30" "1h30m" "2 hours 15 minutes" "5 days" "90 seconds" "45" (= minutes)
+parse_duration() {
+    DUR=0; USED=0
+    local i=0 w u n rest last=60
+    while (( i < ${#WORDS[@]} )); do
+        w=${WORDS[i],,}
+        if [[ $w == and && $DUR -gt 0 ]]; then ((i++)); continue; fi
+        if [[ $w =~ ^[0-9]+$ ]]; then                                   # "10" [unit]
+            u=$(unit_secs "${WORDS[i+1]}")
+            if [[ -n $u ]]; then ((i += 2))
+            else   # bare number: minutes at the start, else the next smaller unit ("1h 30" = 30 min)
+                if (( i == 0 )); then u=60; else u=$(smaller $last); fi
+                ((i++))
+            fi
+            DUR=$((DUR + w * u)); last=$u
+        elif [[ $w =~ ^([0-9]+[a-z]+)+[0-9]*$ ]]; then                  # "10m" "1h30m" "1h30" "10sec"
+            rest=$w
+            while [[ $rest =~ ^([0-9]+)([a-z]+)(.*)$ ]]; do
+                u=$(unit_secs "${BASH_REMATCH[2]}"); [[ -z $u ]] && break 2
+                DUR=$((DUR + BASH_REMATCH[1] * u)); last=$u; rest=${BASH_REMATCH[3]}
+            done
+            [[ $rest =~ ^[0-9]+$ ]] && DUR=$((DUR + rest * $(smaller $last)))
+            [[ -n $rest && ! $rest =~ ^[0-9]+$ ]] && break
+            ((i++))
+        else
+            break
+        fi
+        USED=$i
+    done
+    (( DUR > 0 ))
+}
+
+# Parses a clock time from the start of WORDS[] ("7:30", "7:30pm", "7:30 pm", "19:05", "7pm", "7 pm").
+# Sets WHEN (epoch of the next time it's that o'clock) and USED.
+parse_alarm() {
+    local w=${WORDS[0],,} next=${WORDS[1],,} t
+    USED=1
+    if [[ $next =~ ^(am|pm|a\.m\.|p\.m\.)$ && $w =~ ^[0-9]{1,2}(:[0-9]{2})?$ ]]; then w+=${next//./}; USED=2; fi
+    [[ $w =~ ^[0-9]{1,2}:[0-9]{2}(am|pm)?$ || $w =~ ^[0-9]{1,2}(am|pm)$ ]] || return 1
+    next_at() {
+        local x h m now
+        if x=$(date -d "$1" +%s 2>/dev/null); then
+            (( x <= $(date +%s) )) && x=$(date -d "tomorrow $1" +%s); echo "$x"; return
+        fi
+        # no GNU date (macOS, busybox): count the seconds from now
+        [[ $1 =~ ^([0-9]+)(:([0-9]+))?(am|pm)?$ ]] || return 1
+        h=$((10#${BASH_REMATCH[1]})); m=$((10#${BASH_REMATCH[3]:-0}))
+        if [[ -n ${BASH_REMATCH[4]} ]]; then
+            (( h >= 1 && h <= 12 )) || return 1
+            h=$((h % 12)); [[ ${BASH_REMATCH[4]} == pm ]] && h=$((h + 12))
+        fi
+        (( h < 24 && m < 60 )) || return 1
+        now=$(date +%s); IFS=: read -r a b c <<< "$(date +%H:%M:%S)"
+        x=$(( h * 3600 + m * 60 - (10#$a * 3600 + 10#$b * 60 + 10#$c) ))
+        (( x <= 0 )) && x=$((x + 86400)); echo $((now + x))
+    }
+    # "7:30" with no am/pm (hour 1-12, no leading 0): whichever 7:30 comes next, morning or evening
+    if [[ $w =~ ^([1-9]|1[0-2]):[0-9]{2}$ ]]; then
+        local a p; a=$(next_at "${w}am") && p=$(next_at "${w}pm") || return 1
+        t=$(( a < p ? a : p ))
+    else
+        t=$(next_at "$w") || return 1
+    fi
+    WHEN=$t
+}
+
+# pending timers/alarms, soonest first: "epoch<TAB>unit<TAB>label"
+pending() {
+    if [[ -z ${SYSTEMD:-} ]]; then
+        local f when pid label
+        for f in "$JOBS_DIR"/swtimer-*; do
+            [[ -f $f ]] || continue
+            IFS=$'\t' read -r when pid label < "$f"
+            if kill -0 "$pid" 2>/dev/null; then printf '%s\t%s\t%s\n' "$when" "${f##*/}" "$label"; else rm -f "$f"; fi
+        done | sort -n
+        return
+    fi
+    systemctl --user list-units --type=timer --state=active --no-legend --plain 'swtimer-*' 2>/dev/null |
+        awk '{print $1}' | while read -r u; do
+            local d; d=$(systemctl --user show "$u" -p Description --value)   # "epoch|label"
+            printf '%s\t%s\t%s\n' "${d%%|*}" "${u%.timer}" "${d#*|}"
+        done | sort -n
+}
+
+stopwatch() {
+    echo "===== Stopwatch =====   P pause · Q quit"; echo
+    local start=$SECONDS paused_total=0 pause_start=0 paused=false elapsed key
+    while true; do
+        if [[ $paused == false ]]; then elapsed=$((SECONDS - start - paused_total))
+        else elapsed=$((pause_start - start - paused_total)); fi
+        printf "\r%s %s" "$(fmt $elapsed)" "$([[ $paused == true ]] && echo "(paused)" || echo "        ")"
+        if read -rsn1 -t 0.1 key; then
+            case $key in
+                p|P) if [[ $paused == false ]]; then paused=true; pause_start=$SECONDS
+                     else paused=false; paused_total=$((paused_total + SECONDS - pause_start)); fi ;;
+                q|Q) break ;;
+            esac
+        fi
+    done
+}
+
+start_timer() {   # epoch label notification-text
+    local when=$1 label=$2 unit="swtimer-$1-$RANDOM" key left
+    job_add "$when" "$unit" "$label" "$3" ||
+        { echo "Couldn't schedule it."; return 1; }
+    stty -icanon -echo
+    echo; echo "$label · goes off $(when_fmt "$when" '+%a %-I:%M:%S %p')"
+    echo "Q close (it still goes off) · X cancel it"; echo
+    while true; do
+        left=$((when - $(date +%s)))
+        if (( left <= 0 )); then printf "\r%s  done        \n" "$(fmt 0)"; break; fi
+        printf "\r%s left     " "$(fmt $left)"
+        if read -rsn1 -t 0.5 key; then
+            case $key in
+                q|Q) echo; break ;;
+                x|X) job_stop "$unit"; printf "\rCancelled: %s          \n" "$label"; break ;;
+            esac
+        fi
+    done
+}
+
+trap 'stty sane; printf "\n"' EXIT INT TERM
+
+echo "===== Stopwatch & Timer ====="
+mapfile -t PEND < <(pending)
+if (( ${#PEND[@]} )); then
+    echo "Pending:"
+    n=0
+    for p in "${PEND[@]}"; do
+        IFS=$'\t' read -r when _ label <<< "$p"
+        printf "  %d. %-22s %s  (%s left)\n" $((++n)) "$label" "$(when_fmt "$when" '+%a %-I:%M %p')" "$(fmt $((when - $(date +%s))))"
+    done
+    echo
+fi
+echo "Enter = stopwatch · 10m, 2 hours = timer · 7:30 pm = alarm"
+echo "add a label after it (\"25m pizza\")$( (( ${#PEND[@]} )) && echo " · x = cancel all, x1 = cancel #1")"
+read -rep "> " input || exit 0
+read -ra WORDS <<< "$input"
+
+if (( ${#WORDS[@]} == 0 )); then
+    stty -icanon -echo; stopwatch
+elif [[ ${WORDS[0],,} =~ ^x([0-9]+)?$ ]]; then
+    if [[ -n ${BASH_REMATCH[1]} ]]; then
+        n=$((10#${BASH_REMATCH[1]}))
+        p=""; (( n >= 1 )) && p=${PEND[n - 1]}   # x0 would be index -1 = the last one
+        [[ -z $p ]] && { echo "There's no #${BASH_REMATCH[1]}."; exit 0; }
+        IFS=$'\t' read -r _ unit label <<< "$p"
+        job_stop "$unit" && echo "Cancelled: $label"
+    else
+        for p in "${PEND[@]}"; do IFS=$'\t' read -r _ unit _ <<< "$p"; job_stop "$unit"; done; echo "Cancelled ${#PEND[@]} pending."
+    fi
+elif parse_alarm; then
+    label="${WORDS[*]:USED}"
+    start_timer "$WHEN" "${label:-Alarm}" "Alarm for $(when_fmt "$WHEN" '+%-I:%M %p')"
+elif parse_duration; then
+    label="${WORDS[*]:USED}"
+    start_timer $(( $(date +%s) + DUR )) "${label:-$(human $DUR) timer}" "$(human $DUR) timer"
+else
+    echo "Didn't understand \"$input\". Try 10m, 90 seconds, 2 hours, 1h30, 7:30 pm or 7pm."
+fi

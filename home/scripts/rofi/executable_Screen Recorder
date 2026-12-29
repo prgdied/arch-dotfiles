@@ -1,0 +1,70 @@
+#!/bin/bash
+set -euo pipefail
+
+STATE_DIR="$HOME/.cache/recording"
+OUT_DIR="$HOME/Videos/Recordings"
+mkdir -p "$STATE_DIR" "$OUT_DIR"
+
+# Usage: Screen Recorder            pick a monitor (slurp), then record it
+#        Screen Recorder focused    record the focused monitor; if already recording, stop
+#                                   (niri bind; shown as "Recording: ..." in the hotkey overlay)
+# Works on compositors wf-recorder supports (niri, Umbriel, Sway, Hyprland, river ...); GNOME, KDE and
+# X11 have their own recorders. "focused" needs `niri msg`; without it you pick the monitor.
+MODE=${1:-pick}
+
+for c in wf-recorder slurp pactl; do
+    command -v "$c" >/dev/null || { notify-send -u critical "Recording" "$c isn't installed"; echo "$c isn't installed" >&2; exit 1; }
+done
+
+# Don't stack a second recording on top of an active one
+if [[ -f "$STATE_DIR/pid" ]] && kill -0 "$(cat "$STATE_DIR/pid")" 2>/dev/null; then
+    if [[ $MODE == focused ]]; then
+        exec "$HOME/scripts/quickshell/record-control.sh" stop
+    fi
+    notify-send "Recording" "Already recording — stop it first"
+    exit 1
+fi
+
+GEOM=
+if [[ $MODE == focused ]] && command -v niri >/dev/null; then
+    # the focused monitor's logical area, in slurp's "x,y wxh" format
+    GEOM=$(niri msg --json focused-output | python3 -I -c '
+import json, sys
+lg = (json.load(sys.stdin) or {}).get("logical") or {}
+if lg: print(f"{lg["x"]},{lg["y"]} {lg["width"]}x{lg["height"]}")' 2>/dev/null) || GEOM=
+fi
+if [[ -z $GEOM ]]; then
+    # -o restricts slurp to whole-output selection: click a monitor, get its geometry
+    GEOM=$(slurp -o) || exit 0   # Escape / cancelled
+fi
+
+# ── Build a combined audio sink: system audio (+ mic when turned on) ────────
+# wf-recorder --audio only grabs one source. To get mic + system audio in one
+# track, loop both into a virtual null-sink and record its monitor instead.
+# The mic starts OFF: right-click the recording icon -> "Turn Mic On" adds it
+# (record-control.sh mic loads its loopback into this sink).
+SINK_MOD=$(pactl load-module module-null-sink sink_name=recording_combined \
+    sink_properties=device.description=RecordingCombined)
+SYS_LOOP=$(pactl load-module module-loopback source=@DEFAULT_SINK@.monitor sink=recording_combined)
+
+echo "$SINK_MOD" > "$STATE_DIR/audio_sink_mod"
+echo "$SYS_LOOP"  > "$STATE_DIR/audio_sys_mod"
+ 
+# "<window on that monitor> <date>.mp4", "(1)" etc. if taken
+OUTFILE=$("$HOME/scripts/recording-name.py" "$OUT_DIR" "$GEOM") || OUTFILE="$OUT_DIR/$(date "+%d-%m-%y %H-%M-%S").mp4"
+ 
+wf-recorder -g "$GEOM" --audio=recording_combined.monitor -f "$OUTFILE" &
+PID=$!
+sleep 0.4
+if ! kill -0 "$PID" 2>/dev/null; then
+    pactl unload-module "$SYS_LOOP" || true; pactl unload-module "$SINK_MOD" || true
+    rm -f "$STATE_DIR"/audio_{sink,sys}_mod
+    notify-send -u critical "Recording" "wf-recorder can't record this desktop; use its own screen recorder"
+    exit 1
+fi
+
+echo "$PID" > "$STATE_DIR/pid"
+echo "$OUTFILE" > "$STATE_DIR/outfile"
+
+notify-send "Recording started" "$OUTFILE
+Mic off (right-click the recording icon to turn it on)"

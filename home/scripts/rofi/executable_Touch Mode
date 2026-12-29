@@ -1,0 +1,4 @@
+#!/bin/sh
+# Touch mode on/off with the saved settings (rofi runs it without arguments).
+# Arguments go to touch-mode.sh: "Touch Mode" --options (settings menu), status, on, off, ...
+exec "$HOME/scripts/touch-mode.sh" "${@:-toggle}"

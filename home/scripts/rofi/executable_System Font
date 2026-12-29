@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# One font for the whole desktop: bar and panels, lock screen, rofi, terminals, Dolphin and other Qt apps, GTK apps.
+#   System Font            pick from a list
+#   System Font "NAME"     set it directly          System Font --current    say which one is set
+# The bar changes at once, rofi the next time it opens; open apps and terminals when they are started again.
+# Only this machine. The login screen has its own setting (/usr/share/sddm/themes/niri-lock/theme.conf, needs sudo).
+# How: foot, rofi and Qt ask fontconfig for "Desktop Font"; the file below says which font that is.
+conf=${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig/conf.d/62-desktop-font.conf
+say() { echo "$1"; [[ -t 1 ]] || notify-send -a "System Font" -i preferences-desktop-font "System Font" "$1"; }
+
+current=$(sed -n 's/.*<edit name="family"[^>]*><string>\([^<]*\)<.*/\1/p' "$conf" 2>/dev/null)
+[[ $1 == --current ]] && { echo "${current:-not set}"; exit; }
+all() { fc-list "${1:-:}" family | sed 's/,.*//; s/\\//g' | grep -viE 'emoji|icons|signwriting|symbols|^mtx$' | sort -fu; }
+
+font=$1
+if [[ -z $font ]]; then
+    for _ in $(seq 20); do pgrep -x rofi >/dev/null || break; sleep 0.05; done   # started from rofi: let it close
+    menu() { rofi -dmenu -i -no-custom -p "Font" -mesg "$1"; }
+    font=$({ all :spacing=100; echo "All fonts…"; } | menu "Now: ${current:-not set}") || exit 0
+    [[ $font == "All fonts…" ]] && { font=$(all | menu "Now: ${current:-not set}") || exit 0; }
+fi
+[[ -n $font ]] || exit 0
+real=$(all | grep -ixF -- "$font" | head -1)
+[[ -n $real ]] || { say "\"$font\" isn't installed"; exit 1; }
+
+mkdir -p "${conf%/*}"
+cat > "$conf.new" <<XML
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<!-- The desktop's font. foot, rofi and Qt apps (Dolphin ...) ask for "Desktop Font"; this says which font that is.
+     The bar reads it too (Theme.qml). Change it with the "System Font" script in rofi; each machine keeps its own. -->
+<fontconfig>
+  <match target="pattern">
+    <test name="family" compare="eq"><string>Desktop Font</string></test>
+    <edit name="family" mode="assign" binding="same"><string>${real//&/&amp;}</string></edit>
+  </match>
+</fontconfig>
+XML
+cat "$conf.new" > "$conf"; rm -f "$conf.new"      # same file, so the bar notices
+if command -v gsettings >/dev/null; then          # GTK apps change while open
+    gsettings set org.gnome.desktop.interface font-name "$real 10"
+    gsettings set org.gnome.desktop.interface monospace-font-name "$real 11"
+fi
+say "$real. Open apps and terminals change when you start them again."

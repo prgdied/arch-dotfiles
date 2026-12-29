@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Log in once on this PC's own screen, on request (over ssh), so Sunshine can be reached without a permanent
+# automatic login:   sudo remote-login
+# It restarts the login screen with a one-time automatic login; the lock screen comes up first (lock.sh
+# --if-autologin). Refuses when someone is logged in at the screen. Logs in only the user who called sudo.
+# The one-time setting lives in /run behind a link in /etc/sddm.conf.d: a power cut can't leave it on, because
+# /run is empty after a start and SDDM ignores a link to nothing.
+set -euo pipefail
+PATH=/usr/bin
+[[ $EUID -eq 0 ]] || { echo "run it with sudo"; exit 1; }
+user=${SUDO_USER:-}
+[[ -n $user && $user != root ]] && id "$user" >/dev/null || { echo "run it with sudo as a normal user"; exit 1; }
+conf=/run/remote-login.conf
+link=/etc/sddm.conf.d/99-remote-login.conf
+
+exec 9>/run/remote-login.lock
+flock -n 9 || { echo "already logging in"; exit 1; }
+screen_session() {   # "user service" of whoever is logged in at the screen (not the login screen itself)
+    local s
+    for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
+        [[ $(loginctl show-session "$s" -p Class --value 2>/dev/null) == user && \
+           $(loginctl show-session "$s" -p Seat --value 2>/dev/null) == seat0 && \
+           $(loginctl show-session "$s" -p State --value 2>/dev/null) != closing ]] || continue
+        echo "$(loginctl show-session "$s" -p Name --value) $(loginctl show-session "$s" -p Service --value)"; return
+    done
+}
+s=$(screen_session)
+[[ -z $s ]] || { echo "already logged in: ${s% *}"; exit 0; }
+
+trap 'rm -f "$conf"' EXIT
+printf '[Autologin]\nUser=%s\nSession=\n' "$user" > "$conf"
+[[ $(readlink "$link") == "$conf" ]] || ln -sfn "$conf" "$link"
+systemctl restart sddm
+for _ in $(seq 60); do
+    if [[ $(screen_session) == "$user sddm-autologin" ]]; then echo "logged in $user, screen locked"; exit 0; fi
+    sleep 0.5
+done
+echo "no login after 30 s (never logged in here before? then pick a desktop at the login screen once)"; exit 1

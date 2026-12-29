@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/all;
+Actions=checkDownload
+X-KDE-Priority=TopLevel
+
+[Desktop Action checkDownload]
+Name=Check for malware
+Icon=security-high
+Exec="{{ .chezmoi.homeDir }}/scripts/rofi/Check Download" %F

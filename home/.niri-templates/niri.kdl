@@ -1,0 +1,507 @@
+// This config is in the KDL format: https://kdl.dev
+// "/-" comments out the following node.
+// Check the wiki for a full description of the configuration:
+// https://yalter.github.io/niri/Configuration:-Introduction
+
+// Managed by chezmoi (.niri-templates/niri.kdl, shared by desktop + laptop). Edit with: chezmoi edit ~/.config/niri/config.kdl
+// pywal colors come from ~/.cache/wal/niri-colors.kdl (included at the bottom)
+
+
+input {
+    keyboard {
+        xkb {
+        }
+        numlock   // Num Lock on at login (keypad types numbers); the key still toggles it
+    }
+
+    touchpad {
+        tap
+        natural-scroll
+    }
+
+    mouse {
+    }
+
+    trackpoint {
+    }
+
+    focus-follows-mouse max-scroll-amount="0%"
+}
+{{- if eq .chezmoi.hostname "arch" }}
+
+// Pen calibration for the streamed screen, written by sunshine-prep.sh each time it sets the
+// HDMI-A-1 size. niri keeps the virtual pen's 16:9 shape on a mapped screen, which stretches it
+// on the phone's 2316x1080 / 1080x2316 modes; the matrix cancels that. It replaces the tablet
+// block above while it exists (niri doesn't merge pointing-device sections from includes).
+include optional=true "{{ .chezmoi.homeDir }}/.config/niri/stream-tablet.kdl"
+{{- end }}
+
+// Displays: niri detects monitors automatically. To pin a mode or scale, add
+// output blocks here (see `niri msg outputs` for names and modes).
+
+// Window Manager Rules
+layout {
+    gaps 1
+
+    center-focused-column "never"
+
+    preset-column-widths {
+        proportion 0.5
+        proportion 0.99999
+    }
+
+    default-column-width {}
+
+    focus-ring {
+        width 1
+
+
+        inactive-color "#505050"
+    }
+
+    border {
+        off
+
+        width 4
+        active-color "#ffc87f"
+        inactive-color "#505050"
+        urgent-color "#9b0000"
+    }
+
+
+    shadow {
+        softness 30
+        spread 5
+        offset x=0 y=5
+        color "#0007"
+    }
+
+    struts {
+    }
+}
+
+// Startup Rules
+// wallpaper: only once the login lock is up (autologin), so the desktop doesn't show before it
+spawn-sh-at-startup "exec ~/scripts/quickshell/lock.sh --after-lock awww-daemon"
+// second awww instance for the overview backdrop (layer-rule below); it redraws by itself when a
+// monitor reconnects (skwd-paper's backdrop was dropped then). backdrop.sh sets the image.
+spawn-sh-at-startup "exec ~/scripts/quickshell/lock.sh --after-lock awww-daemon --namespace backdrop"
+spawn-sh-at-startup "~/scripts/quickshell/backdrop.sh"
+
+// polkit agent: shows the password prompt when an app needs permission (fingerprint enroll,
+// virt-manager, GParted, Timeshift ...); without one those requests are refused outright
+spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
+
+// wallpaper daemon; also stops the one an earlier login left behind (logout -> login)
+spawn-sh-at-startup "exec ~/scripts/quickshell/start-skwd.sh"
+{{- if not (stat (joinPath .chezmoi.homeDir ".config/systemd/user/quickshell.service")) }}
+// the laptop starts quickshell from a systemd user unit instead
+
+spawn-at-startup "quickshell"
+{{- end }}
+
+// lock at login, only when SDDM autologin is on (quickshell lock; lock.sh waits for quickshell)
+spawn-at-startup "sh" "-c" "exec ~/scripts/quickshell/lock.sh --if-autologin"
+
+// idle (dim 4m30s, lock 5m, screens off 7m, lock before sleep): quickshell's Idle.qml
+
+// new windows follow their app's splash/launch window; Steam late-titled friends list / toasts
+spawn-sh-at-startup "exec ~/scripts/window-placement.py"
+
+// Touch mode at login, only if turned on with "touch-mode.sh autostart on" (rofi "Touch Mode")
+spawn-at-startup "sh" "-c" "exec ~/scripts/touch-mode.sh startup"
+
+spawn-at-startup "wl-paste" "--type" "text" "--watch" "cliphist" "store"
+spawn-at-startup "wl-paste" "--type" "image" "--watch" "cliphist" "store"
+
+spawn-at-startup "sh" "-c" "XDG_MENU_PREFIX=arch- kbuildsycoca6"
+
+// Sunshine (game streaming, installer group "streaming"): runs when installed and configured
+spawn-sh-at-startup "[ -f ~/.config/sunshine/sunshine.conf ] && command -v sunshine >/dev/null && exec sunshine"
+// wakes the screens when idle has powered off the one Sunshine streams (it fails before running its prep cmd)
+spawn-sh-at-startup "[ -f ~/.config/sunshine/sunshine.conf ] && command -v sunshine >/dev/null && exec ~/scripts/sunshine-prep.sh wake-watch"
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+prefer-no-csd
+
+screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+
+// Background for workspace overview
+layer-rule {
+    match namespace="^awww-daemonbackdrop$"
+    match namespace="^skwd-paper-backdrop$"
+    place-within-backdrop true
+}
+
+// Animations
+animations {
+    window-open {
+        duration-ms 1400
+        curve "ease-out-expo"
+        custom-shader r"
+        float ease_curve(float x) {
+            return x < 0.5 ? 4.0*x*x*x : 1.0 - pow(-2.0*x + 2.0, 3.0)/2.0;
+        }
+
+        vec4 open_color(vec3 coords_geo, vec3 size_geo) {
+            float t = niri_clamped_progress;
+            float prog = ease_curve(t);
+
+            vec2 start = vec2(1.0, 1.0);
+
+            vec2 p = coords_geo.xy;
+            vec2 dir = vec2(-1.0, -1.0);
+            float dist = dot(p - start, dir);
+
+            float max_diag = 2.0;
+            float norm_dist = dist / max_diag;
+
+            if (norm_dist > prog) {
+                return vec4(0.0);
+            }
+
+            vec3 coords_tex = niri_geo_to_tex * coords_geo;
+            vec4 col = texture2D(niri_tex, coords_tex.xy);
+
+            return col;
+        }"
+    }
+
+    window-close {
+        duration-ms 1400
+        curve "ease-out-expo"
+        custom-shader r"
+        float ease_curve(float x) {
+            return x < 0.5 ? 4.0*x*x*x : 1.0 - pow(-2.0*x + 2.0, 3.0)/2.0;
+        }
+
+        vec4 close_color(vec3 coords_geo, vec3 size_geo) {
+            float t = niri_clamped_progress;
+            float prog = ease_curve(t);
+
+            int corner = 0;
+            vec2 start;
+            if (corner == 0) start = vec2(0.0,0.0);
+            else if (corner == 1) start = vec2(1.0,0.0);
+            else if (corner == 2) start = vec2(0.0,1.0);
+            else start = vec2(1.0,1.0);
+
+            vec2 p = coords_geo.xy;
+            float dist = dot(p - start, vec2(1.0,1.0));
+
+            float max_diag = 2.0;
+            float norm_dist = dist / max_diag;
+
+            if (norm_dist <= prog) {
+                return vec4(0.0);
+            }
+
+            vec3 coords_tex = niri_geo_to_tex * coords_geo;
+            vec4 col = texture2D(niri_tex, coords_tex.xy);
+
+            return col;
+        }"
+    }
+}
+
+// Window Rules
+// VRR games: Factorio renders a fixed 60 fps; on the 165 Hz DP-1 that judders
+// (2-3 refreshes per frame) with VSync on. On-demand VRR lets the monitor run at 60.
+window-rule {
+    match app-id="com.factorio.Factorio"
+    variable-refresh-rate true
+}
+
+window-rule {
+    match app-id=r#"^org\.wezfurlong\.wezterm$"#
+    default-column-width {}
+}
+
+window-rule {
+    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    open-floating true
+}
+
+/-window-rule {
+    match app-id=r#"^org\.keepassxc\.KeePassXC$"#
+    match app-id=r#"^org\.gnome\.World\.Secrets$"#
+    block-out-from "screen-capture"
+}
+
+window-rule {
+    geometry-corner-radius 5
+    clip-to-geometry true
+}
+
+// Terminals keep the old 2 px corners (everything else went to 5 px on 12-16)
+window-rule {
+    match app-id=r#"^foot"#
+    match app-id=r#"^org\.wezfurlong\.wezterm$"#
+    geometry-corner-radius 2
+}
+
+window-rule {
+    match app-id="foot"
+	open-maximized true
+}
+
+// The Rice Script's terminals: tiled ones half a screen, the others floating
+window-rule {
+    match app-id=r#"^foot-rice"#
+    open-maximized false
+}
+window-rule {
+    match app-id=r#"^foot-rice-(pop|float)$"#
+    open-floating true
+}
+
+window-rule {
+    match app-id="foot-fastfetch"
+    open-floating true
+    min-width 1200
+    min-height 600
+    max-width 1200
+    max-height 600
+}
+
+window-rule {
+    match app-id="pwvucontrol"
+    open-floating true
+    min-width 1200
+    min-height 600
+    max-width 1200
+    max-height 600
+}
+
+window-rule {
+    match app-id="feh"
+    open-floating true
+}
+
+// Steam (X11 via xwayland-satellite, which drops Steam's own positions).
+// Late titles are caught by ~/scripts/window-placement.py (spawned at startup).
+window-rule {
+    match app-id="steam" title=r#"^notificationtoasts_\d+_desktop$"#
+    open-floating true
+    open-focused false
+    default-floating-position x=12 y=12 relative-to="bottom-right"
+}
+
+window-rule {
+    match app-id="steam" title="^Friends List$"
+    open-floating true   // niri centers new floating windows
+    min-width 500
+    min-height 1000
+    max-width 500
+    max-height 1400
+}
+
+// touch-mode.sh options / binds: long menus, open full width (tiled, not the small float)
+window-rule {
+    match app-id="foot-touchmode"
+    open-maximized true
+}
+
+window-rule {
+    match app-id="foot-rofiscript"
+    open-floating true
+    // opens at 800x400 but can still be resized (min/max-* would lock the size)
+    default-column-width { fixed 800; }
+    default-window-height { fixed 400; }
+}
+
+window-rule {
+    match app-id="scrcpy"
+    open-floating true
+{{- if eq .chezmoi.hostname "laptop" }}
+    min-width 528
+    min-height 1130
+    max-width 528
+    max-height 1130
+{{- else }}
+    min-width 650
+    min-height 1400
+    max-width 650
+    max-height 1400
+{{- end }}
+}
+
+
+environment {
+    XDG_MENU_PREFIX "arch-"
+    QT_QPA_PLATFORMTHEME "qt6ct"
+}
+
+// Binds
+binds {
+    Mod+Shift+Slash { show-hotkey-overlay; }
+
+    Mod+Return hotkey-overlay-title="Open a Terminal: foot" { spawn "foot"; }
+    Mod+space hotkey-overlay-title="Run an Application: Rofi" { spawn-sh "~/scripts/quickshell/rofi-launcher.sh"; }
+    Super+Shift+L hotkey-overlay-title="Lock the Screen" { spawn-sh "~/scripts/quickshell/lock.sh"; }
+    Mod+E hotkey-overlay-title="Open Filebrowser" { spawn "dolphin"; }
+    Mod+W hotkey-overlay-title="Open Browser" { spawn "firefox"; }
+
+    // Custom Keybinds
+    Mod+T hotkey-overlay-title="Pick a Wallpaper" { spawn "bash" "{{ .chezmoi.homeDir }}/scripts/quickshell/wallpaper-picker.sh"; }
+    Mod+Shift+T hotkey-overlay-title="Random Wallpaper" { spawn "bash" "{{ .chezmoi.homeDir }}/scripts/quickshell/select-wallpaper.sh" "random"; }
+    Mod+Shift+R hotkey-overlay-title="Recording: Start / Stop on Focused Monitor" { spawn "{{ .chezmoi.homeDir }}/scripts/rofi/Screen Recorder" "focused"; }
+
+    Super+Alt+S allow-when-locked=true hotkey-overlay-title=null { spawn-sh "pkill orca || exec orca"; }
+
+    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+ -l 1.0"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-"; }
+    XF86AudioMute        allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioMicMute     allow-when-locked=true { spawn-sh "~/scripts/quickshell/mic-mute.sh"; }
+
+    XF86AudioPlay        allow-when-locked=true { spawn-sh "playerctl play-pause"; }
+    XF86AudioStop        allow-when-locked=true { spawn-sh "playerctl stop"; }
+    XF86AudioPrev        allow-when-locked=true { spawn-sh "playerctl previous"; }
+    XF86AudioNext        allow-when-locked=true { spawn-sh "playerctl next"; }
+
+    XF86MonBrightnessUp   allow-when-locked=true { spawn-sh "brightnessctl --class=backlight set +10% && quickshell ipc call osd update brightness $(brightnessctl i | grep -oP '\\(\\K\\d+(?=%\\))')"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn-sh "brightnessctl --class=backlight set 10%- && quickshell ipc call osd update brightness $(brightnessctl i | grep -oP '\\(\\K\\d+(?=%\\))')"; }
+
+    Mod+M hotkey-overlay-title="Mute Microphone" { spawn-sh "~/scripts/quickshell/mic-mute.sh"; }
+
+    Mod+grave repeat=false { toggle-overview; }
+
+    Mod+C repeat=false { close-window; }
+
+    Mod+Left  { focus-column-left; }
+    Mod+Down  { focus-window-down; }
+    Mod+Up    { focus-window-up; }
+    Mod+Right { focus-column-right; }
+    Mod+H     { focus-column-left; }
+    Mod+J     { focus-window-down; }
+    Mod+K     { focus-window-up; }
+    Mod+L     { focus-column-right; }
+
+    Mod+Ctrl+Left  { move-column-left; }
+    Mod+Ctrl+Down  { move-window-down; }
+    Mod+Ctrl+Up    { move-window-up; }
+    Mod+Ctrl+Right { move-column-right; }
+    Mod+Ctrl+H     { move-column-left; }
+    Mod+Ctrl+J     { move-window-down; }
+    Mod+Ctrl+K     { move-window-up; }
+    Mod+Ctrl+L     { move-column-right; }
+
+    Mod+Home { focus-column-first; }
+    Mod+End  { focus-column-last; }
+    Mod+Ctrl+Home { move-column-to-first; }
+    Mod+Ctrl+End  { move-column-to-last; }
+
+    Mod+Shift+Left  { focus-monitor-left; }
+    Mod+Shift+Down  { focus-monitor-down; }
+    Mod+Shift+Up    { focus-monitor-up; }
+    Mod+Shift+Right { focus-monitor-right; }
+    Mod+Shift+H     { focus-monitor-left; }
+    Mod+Shift+J     { focus-monitor-down; }
+    Mod+Shift+K     { focus-monitor-up; }
+    Mod+Shift+L     { focus-monitor-right; }
+
+    Mod+Shift+Ctrl+Left  { move-column-to-monitor-left; }
+    Mod+Shift+Ctrl+Down  { move-column-to-monitor-down; }
+    Mod+Shift+Ctrl+Up    { move-column-to-monitor-up; }
+    Mod+Shift+Ctrl+Right { move-column-to-monitor-right; }
+    Mod+Shift+Ctrl+H     { move-column-to-monitor-left; }
+    Mod+Shift+Ctrl+J     { move-column-to-monitor-down; }
+    Mod+Shift+Ctrl+K     { move-column-to-monitor-up; }
+    Mod+Shift+Ctrl+L     { move-column-to-monitor-right; }
+
+    Mod+Page_Down      { focus-workspace-down; }
+    Mod+Page_Up        { focus-workspace-up; }
+    Mod+U              { focus-workspace-down; }
+    Mod+I              { focus-workspace-up; }
+    Mod+Ctrl+Page_Down { move-column-to-workspace-down; }
+    Mod+Ctrl+Page_Up   { move-column-to-workspace-up; }
+    Mod+Ctrl+U         { move-column-to-workspace-down; }
+    Mod+Ctrl+I         { move-column-to-workspace-up; }
+
+    Mod+Shift+Page_Down { move-workspace-down; }
+    Mod+Shift+Page_Up   { move-workspace-up; }
+    Mod+Shift+U         { move-workspace-down; }
+    Mod+Shift+I         { move-workspace-up; }
+
+    Mod+Shift+WheelScrollDown      cooldown-ms=150 { focus-workspace-down; }
+    Mod+Shift+WheelScrollUp        cooldown-ms=150 { focus-workspace-up; }
+    Mod+Ctrl+WheelScrollDown cooldown-ms=150 { move-column-to-workspace-down; }
+    Mod+Ctrl+WheelScrollUp   cooldown-ms=150 { move-column-to-workspace-up; }
+
+    Mod+WheelScrollRight      { focus-column-right; }
+    Mod+WheelScrollLeft       { focus-column-left; }
+    Mod+Ctrl+WheelScrollRight { move-column-right; }
+    Mod+Ctrl+WheelScrollLeft  { move-column-left; }
+
+    Mod+WheelScrollDown      { focus-column-right; }
+    Mod+WheelScrollUp        { focus-column-left; }
+    Mod+Ctrl+Shift+WheelScrollDown { move-column-right; }
+    Mod+Ctrl+Shift+WheelScrollUp   { move-column-left; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+    Mod+0 { focus-workspace 0; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
+    Mod+Shift+0 { move-column-to-workspace 0; }
+
+    Mod+BracketLeft  { consume-or-expel-window-left; }
+    Mod+BracketRight { consume-or-expel-window-right; }
+
+    Mod+Comma  { consume-window-into-column; }
+    Mod+Period { expel-window-from-column; }
+
+    Mod+R { switch-preset-column-width; }
+    Mod+Ctrl+Shift+R { switch-preset-window-height; }   // Mod+Shift+R = recording
+    Mod+Ctrl+R { reset-window-height; }
+    Mod+F { maximize-column; }
+    Mod+Shift+F { fullscreen-window; }
+    Mod+Ctrl+F { expand-column-to-available-width; }
+
+    Mod+G { center-column; }
+    Mod+Ctrl+G { center-visible-columns; }
+
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Equal { set-column-width "+10%"; }
+
+    Mod+Shift+Minus { set-window-height "-10%"; }
+    Mod+Shift+Equal { set-window-height "+10%"; }
+
+    Mod+V       { toggle-window-floating; }
+    Mod+Shift+V { switch-focus-between-floating-and-tiling; }
+
+    Mod+Q { toggle-column-tabbed-display; }
+
+    Print { screenshot; }
+    Ctrl+Print { screenshot-screen; }
+    Mod+Shift+S hotkey-overlay-title="Screenshot: focused screen" { screenshot-screen; }
+    Alt+Print { screenshot-window; }
+
+    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+
+    Mod+Shift+E { quit; }
+    Ctrl+Alt+Delete { quit; }
+
+    // lock + screens off now (Idle.qml); a laptop then suspends 5 min later, even with Caffeine on
+    Mod+Shift+P hotkey-overlay-title="Lock + screens off" { spawn-sh "qs ipc call idle screensOff"; }
+}
+
+// pywal accent colors (rendered from ~/.config/wal/templates/niri-colors.kdl)
+include "{{ .chezmoi.homeDir }}/.cache/wal/niri-colors.kdl"

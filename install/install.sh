@@ -1,0 +1,1164 @@
+#!/usr/bin/env bash
+# Arch Linux + niri and/or Umbriel + quickshell installer.
+#
+# Run from the official Arch ISO (UEFI boot), as root:
+#     bash install.sh                 # interactive
+#     bash install.sh answers.conf    # unattended (see answers.example.conf)
+#
+# Layout: GPT, 1 GiB EFI (/boot), ext4 root, ext4 /home on the rest of the disk.
+# Or (INSTALL_MODE=free, offered when a GPT disk has 30+ GiB unallocated) into the free space only,
+# next to Windows or another OS: existing partitions are never touched; with an existing EFI
+# partition (Windows' is often 100 MB) a 1 GiB XBOOTLDR partition holds the kernels and the EFI
+# partition is mounted at /efi.
+# If an offline package repo is present (OFFLINE_REPO, baked into the custom ISO),
+# everything installs from it with no network. Otherwise packages are downloaded.
+set -Eeuo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PKG_DIR="$SCRIPT_DIR/packages"
+# Gruvbox Dark, except color2 (rofi's selected-row background) is faded orange instead of
+# bright green so selected text stays readable (4.5:1 contrast).
+THEME_FILE="$SCRIPT_DIR/themes/gruvbox-dark.json"
+OFFLINE_REPO="${OFFLINE_REPO:-/opt/offline-repo}"
+# Dotfiles source: a git URL or a local path to a git repo. The offline ISO sets this
+# to its bundled snapshot; the public repo's copy of this script has its URL filled in.
+DOTFILES_REPO="${DOTFILES_REPO:-https://github.com/prgdied/arch-niri-dotfiles.git}"
+# Where installed systems pull dotfile updates from (chezmoi update / rofi "Update"). The ISOs
+# install from a bundled snapshot, so without this the new system's chezmoi would point at a path
+# that only existed on the USB stick. Filled in by export-public.sh like DOTFILES_REPO.
+DOTFILES_UPDATE_URL="${DOTFILES_UPDATE_URL:-https://github.com/prgdied/arch-niri-dotfiles.git}"
+LOG=/tmp/install.log
+MNT=/mnt
+
+exec > >(tee -a "$LOG") 2>&1
+
+# ---------------------------------------------------------------- helpers
+c_info=$'\e[1;34m'; c_warn=$'\e[1;33m'; c_err=$'\e[1;31m'; c_ok=$'\e[1;32m'; c_dim=$'\e[2m'; c_off=$'\e[0m'
+info() { printf '%s==>%s %s\n' "$c_info" "$c_off" "$*"; }
+warn() { printf '%s==> WARNING:%s %s\n' "$c_warn" "$c_off" "$*"; }
+die()  { printf '%s==> ERROR:%s %s\n' "$c_err" "$c_off" "$*"; exit 1; }
+trap 'die "failed at line $LINENO: $BASH_COMMAND (log: $LOG)"' ERR
+
+ask() {  # ask VAR "Prompt" "default"  (skipped if VAR is already set)
+    local var=$1 prompt=$2 def=${3:-} reply
+    [[ -n "${!var:-}" ]] && return
+    # unattended (answers file with ASSUME_YES=yes): take the default instead of asking
+    if [[ "${ASSUME_YES:-no}" == yes && -n "$def" ]]; then printf -v "$var" '%s' "$def"; return; fi
+    read -rp "$prompt${def:+ [$def]}: " reply </dev/tty
+    printf -v "$var" '%s' "${reply:-$def}"
+}
+ask_yn() {  # ask_yn VAR "Prompt" y|n
+    local var=$1; ask "$@"
+    case "${!var,,}" in y|yes) printf -v "$var" yes ;; *) printf -v "$var" no ;; esac
+}
+ask_password() {
+    local var=$1 p1 p2
+    [[ -n "${!var:-}" ]] && return
+    while :; do
+        read -rsp "$2: " p1 </dev/tty; echo
+        read -rsp "Repeat: " p2 </dev/tty; echo
+        [[ -n "$p1" && "$p1" == "$p2" ]] && break
+        warn "Passwords empty or different, try again."
+    done
+    printf -v "$var" '%s' "$p1"
+}
+pkgs_from() { grep -h -v -e '^\s*#' -e '^\s*$' "$@"; }
+# Optional apps come in groups: "## id: description" lines in packages/apps.txt and apps-aur.txt.
+app_groups() {  # "id|description" per group, in file order
+    awk '/^## [a-z0-9_-]+:/ { id = $2; sub(/:$/, "", id); d = $0; sub(/^## [^:]*: */, "", d)
+                               if (!seen[id]++) print id "|" d }' "$PKG_DIR/apps.txt" "$PKG_DIR/apps-aur.txt"
+}
+group_pkgs() {  # group_pkgs FILE id... -> the packages of those groups
+    local f=$1; shift
+    awk -v want=" $* " '/^## [a-z0-9_-]+:/ { id = $2; sub(/:$/, "", id); next }
+                        /^[ \t]*(#|$)/ { next }
+                        index(want, " " id " ") { print $1 }' "$f"
+}
+has_app() { [[ " ${app_sel[*]} " == *" $1 "* ]]; }
+part() { [[ $DISK =~ [0-9]$ ]] && echo "${DISK}p$1" || echo "${DISK}$1"; }
+in_chroot() { arch-chroot "$MNT" /bin/bash -c "$1"; }
+as_user()   { arch-chroot "$MNT" runuser -u "$USERNAME" -- env HOME="/home/$USERNAME" /bin/bash -c "cd ~ && $1"; }
+
+# ---------------------------------------------------------------- preflight
+# shellcheck source=/dev/null
+[[ -f "$SCRIPT_DIR/banner.sh" ]] && { source "$SCRIPT_DIR/banner.sh"; arch_banner; }
+[[ $EUID -eq 0 ]] || die "run as root (from the Arch ISO)."
+[[ -d /sys/firmware/efi/efivars ]] || die "not booted in UEFI mode. Enable UEFI in firmware settings."
+[[ -f "$PKG_DIR/base.txt" ]] || die "package lists not found in $PKG_DIR"
+
+if [[ -n "${1:-}" ]]; then
+    [[ -f "$1" ]] || die "answers file not found: $1"
+    # shellcheck source=/dev/null
+    source "$1"; info "Using answers from $1"
+fi
+
+OFFLINE=no
+if [[ -f "$OFFLINE_REPO/offline.db" ]]; then
+    OFFLINE=yes; info "Offline package repo found at $OFFLINE_REPO, no network needed."
+else
+    info "Checking network..."
+    curl -fsS --max-time 10 -o /dev/null https://archlinux.org || die "no network. Connect first (iwctl for Wi-Fi), or use the offline ISO."
+fi
+[[ -n "$DOTFILES_REPO" ]] || ask DOTFILES_REPO "Dotfiles git repo (URL or local path)" ""
+[[ -n "$DOTFILES_REPO" ]] || die "no dotfiles repo given."
+
+# ---------------------------------------------------------------- questions
+# ask_until VAR "Prompt" default 'test using $REPLY' "error message"
+# Interactive answers are asked again until valid; a bad value from an answers file aborts.
+ask_until() {
+    local var=$1 prompt=$2 def=$3 test=$4 msg=$5 preset=${!1:-}
+    while :; do
+        ask "$var" "$prompt" "$def"
+        REPLY=${!var}
+        if eval "$test"; then return; fi
+        [[ -n "$preset" ]] && die "$msg (from answers file: ${!var})"
+        warn "$msg"; printf -v "$var" '%s' ""
+    done
+}
+
+echo
+boot_disk=$(lsblk -no PKNAME "$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null)" 2>/dev/null || true)
+mapfile -t disks < <(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}' | grep -v -E '/dev/(loop|sr|zram|mmcblk[0-9]+(boot|rpmb))' \
+                      | grep -v -x "/dev/${boot_disk:-none}")
+(( ${#disks[@]} )) || die "no disk found to install to."
+info "Disks (the USB stick you booted from is not listed):"
+for n in "${!disks[@]}"; do
+    printf '  %d) %-14s %8s  %s\n' $((n+1)) "${disks[$n]}" "$(lsblk -dno SIZE "${disks[$n]}")" "$(lsblk -dno MODEL "${disks[$n]}")"
+done
+if [[ -z "${DISK:-}" ]]; then
+    def=""; (( ${#disks[@]} == 1 )) && def=1
+    ask_until DISK_N "Install to which disk? Number (EVERYTHING on it will be erased)" "$def" \
+        '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 1 && REPLY <= ${#disks[@]} ))' "pick a number from the list"
+    DISK=${disks[$((DISK_N-1))]}
+fi
+[[ -b "$DISK" ]] || die "$DISK is not a block device."
+disk_gib=$(( $(blockdev --getsize64 "$DISK") / 1024**3 ))
+
+# ---- erase the whole disk (default), or install into its free space next to another OS
+ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+free_s=0 free_e=0 free_gib=0
+if [[ $(blkid -o value -s PTTYPE "$DISK" 2>/dev/null) == gpt ]]; then
+    s1=$(sgdisk -F "$DISK" 2>/dev/null | tail -1); e1=$(sgdisk -E "$DISK" 2>/dev/null | tail -1)
+    if [[ $s1 =~ ^[0-9]+$ && $e1 =~ ^[0-9]+$ ]] && (( s1 > 0 && e1 > s1 )); then
+        free_s=$s1 free_e=$e1 free_gib=$(( (e1 - s1 + 1) * $(blockdev --getss "$DISK") / 1024**3 ))
+    fi
+fi
+existing_esp=$(lsblk -lnpo NAME,PARTTYPE "$DISK" 2>/dev/null | awk -v g=$ESP_GUID 'tolower($2)==g {print $1; exit}')
+# Windows anywhere (NTFS / BitLocker partitions): its clock runs in local time, see below
+windows=no; lsblk -lno FSTYPE 2>/dev/null | grep -q -i -x -E 'ntfs|bitlocker' && windows=yes
+bitlocker=$(lsblk -lnpo NAME,FSTYPE "$DISK" 2>/dev/null | awk 'tolower($2)=="bitlocker" {print $1}' | paste -sd' ')
+win_here=no; lsblk -lno FSTYPE "$DISK" 2>/dev/null | grep -q -i -x -E 'ntfs|bitlocker' && win_here=yes
+linux_here=no; lsblk -lno FSTYPE "$DISK" 2>/dev/null | grep -q -x -E 'ext[234]|btrfs|xfs|f2fs|swap|crypto_LUKS|LVM2_member' && linux_here=yes
+mode_preset=${INSTALL_MODE:+yes}   # set in the answers file: no extra confirmation below
+if [[ -z ${INSTALL_MODE:-} ]]; then
+    INSTALL_MODE=wipe
+    if (( free_gib >= 30 )) && [[ $(lsblk -lno TYPE "$DISK" | grep -c part) -gt 0 ]]; then
+        echo; info "$DISK already has partitions, and ${free_gib} GiB of unallocated space:"
+        lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL "$DISK" | sed 's/^/    /'
+        cat <<EOF
+
+    1) Erase the whole disk and install (simplest; everything on it is deleted)
+    2) Install into the ${free_gib} GiB of free space and keep the existing partitions
+       (next to Windows or another system; you pick which one starts at every boot)
+
+EOF
+        ask_until mode_n "Which one? 1 or 2" "1" '[[ $REPLY == 1 || $REPLY == 2 ]]' "type 1 or 2"
+        [[ $mode_n == 2 ]] && INSTALL_MODE=free
+    fi
+fi
+case $INSTALL_MODE in
+    wipe) ;;
+    free) (( free_gib >= 30 )) || die "INSTALL_MODE=free needs 30+ GiB of unallocated space on $DISK (largest free block: ${free_gib} GiB). Shrink a partition first (Windows: Disk Management -> Shrink Volume)." ;;
+    *)    die "INSTALL_MODE must be wipe or free (got: $INSTALL_MODE)" ;;
+esac
+if [[ $INSTALL_MODE == free ]]; then
+    printf '\n  %sInstalling next to another system: please read%s\n\n' "${c_warn:-}" "${c_off:-}"
+    cat <<'EOF'
+  - Back up anything important first. This installer only uses space that is already
+    unallocated and never resizes, moves or formats existing partitions, but a mistake or a
+    power cut while partitioning can still cost data.
+  - Make the free space from the other system, not here.
+EOF
+    if [[ $win_here == yes ]]; then
+        cat <<EOF
+  - Windows: Disk Management -> right-click C: -> Shrink Volume.
+  - Windows + BitLocker: get your BitLocker recovery key BEFORE continuing
+    (https://account.microsoft.com/devices/recoverykey, or in Windows: manage-bde -protectors -get C:).
+    Turning Secure Boot off or changing the boot order can make Windows ask for it at its next
+    start; without the key you are locked out of Windows.$( [[ -n $bitlocker ]] && printf '\n    BitLocker IS ON for: %s' "$bitlocker" )
+  - Turn off Windows' Fast Startup (Control Panel -> Power Options -> Choose what the power
+    buttons do). With it on, Windows never fully shuts down and its drive can't be used safely
+    from Linux.
+  - Windows updates sometimes make Windows start first again; fix that in the PC's BIOS boot
+    order (pick "Linux Boot Manager").
+  - Clock: Windows keeps the hardware clock in local time; Arch will be set the same way, so
+    the time is right in both.
+EOF
+    fi
+    if [[ $linux_here == yes ]]; then
+        cat <<'EOF'
+  - Another Linux: shrink its partition from a live USB with GParted (a mounted ext4 can't
+    shrink); free space inside its LVM or encrypted container doesn't count, it must be
+    unallocated on the disk.
+  - Its boot loader (GRUB, systemd-boot, ...) stays as it is and gets an entry in the new menu.
+EOF
+    fi
+    cat <<'EOF'
+  - Boot menu: at every start you pick Arch or the other system (Arch is the default). If the
+    PC ever starts the other system directly, pick "Linux Boot Manager" in its boot menu
+    (often F12 / F11 / Esc at power-on).
+
+EOF
+    if [[ $mode_preset != yes ]]; then
+        ask_yn free_ok "Continue with the free-space install? y/n" "n"
+        [[ $free_ok == yes ]] || die "aborted, nothing was changed."
+    fi
+    # boot partition: a 1 GiB XBOOTLDR next to an existing (often small) EFI partition, else a new EFI one
+    [[ -n $existing_esp ]] && boot_kind=xbootldr || boot_kind=esp
+fi
+space_gib=$disk_gib; where="$DISK (${disk_gib} GiB)"
+[[ $INSTALL_MODE == free ]] && { space_gib=$free_gib; where="the free space on $DISK (${free_gib} GiB)"; }
+cat <<EOF
+
+  How ${where} will be split:
+
+    [ boot 1 GiB ][ root  /           ][ home  /home              ]
+                    Arch + programs      your files: documents,
+                    + settings           downloads, games, ...
+
+  root : a full install uses ~12 GiB; the default leaves room for more programs.
+  home : press Enter to give it everything that is left.
+  Keeping them separate means you can reinstall Arch later without touching /home.
+
+EOF
+def_root=64; (( space_gib < 160 )) && def_root=$(( space_gib * 3 / 5 )); (( def_root < 24 )) && def_root=24
+ask_until ROOT_SIZE "Size of root (/) in GiB" "$def_root" \
+    '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 20 && REPLY + 1 + 8 <= space_gib ))' \
+    "enter a number of GiB: at least 20 (24+ recommended for updates), and leave at least 8 GiB for /home"
+left=$(( space_gib - 1 - ROOT_SIZE ))
+info "root = ${ROOT_SIZE} GiB, ${left} GiB left for /home"
+ask_until HOME_SIZE "Size of /home in GiB (Enter = all ${left} GiB)" "rest" \
+    '[[ $REPLY == rest ]] || { [[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 8 && REPLY <= left )); }' \
+    "press Enter for all ${left} GiB, or enter a number between 8 and ${left}"
+if [[ $HOME_SIZE == rest ]]; then info "home = ${left} GiB (all that is left)"
+else info "home = ${HOME_SIZE} GiB, $(( left - HOME_SIZE )) GiB stays unallocated for later"; fi
+
+ask HOST_NAME "Hostname" "archlinux"
+ask_until USERNAME "Username" "" '[[ $REPLY =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]' "lowercase letters, digits, - and _ (start with a letter)"
+ask_password USER_PASSWORD "Password for $USERNAME (also used for sudo)"
+ask_until TIMEZONE "Timezone (Region/City)" "America/New_York" '[[ -f /usr/share/zoneinfo/$REPLY && $REPLY != */ ]]' \
+    "unknown timezone (examples: Europe/Berlin, America/Chicago, Asia/Tokyo)"
+ask LOCALE "Locale" "en_US.UTF-8"
+ask KEYMAP "Console keymap" "us"
+# Desktop session(s): same bar, keys and colors in both. DESKTOPS=both | niri | umbriel (answers file).
+if [[ -z ${DESKTOPS:-} && ${ASSUME_YES:-no} != yes ]]; then
+    cat <<'EOF'
+
+  Which desktop? Same bar, keys, colors and lock screen in both; with both you pick one on the
+  login screen (bottom left).
+
+    1) Both
+    2) niri     scrolling columns of windows; the most tested here
+    3) Umbriel  scrolling too, plus other layouts, scratchpads and HDR; newer
+
+EOF
+    ask_until desk_n "1, 2 or 3" "1" '[[ $REPLY =~ ^[123]$ ]]' "type 1, 2 or 3"
+    case $desk_n in 1) DESKTOPS=both ;; 2) DESKTOPS=niri ;; 3) DESKTOPS=umbriel ;; esac
+fi
+DESKTOPS=${DESKTOPS:-both}; DESKTOPS=${DESKTOPS,,}
+case $DESKTOPS in
+    both)    desk_lists=("$PKG_DIR/desktop-niri.txt" "$PKG_DIR/desktop-umbriel.txt"); desk_txt="niri + Umbriel" ;;
+    niri)    desk_lists=("$PKG_DIR/desktop-niri.txt"); desk_txt=niri ;;
+    umbriel) desk_lists=("$PKG_DIR/desktop-umbriel.txt"); desk_txt=Umbriel ;;
+    *)       die "DESKTOPS must be both, niri or umbriel (got: $DESKTOPS)" ;;
+esac
+# Optional apps, by group. APPS=all | none | id,id,... (answers file); INSTALL_APPS=yes/no still works.
+mapfile -t app_list < <(app_groups)
+all_ids=$(printf '%s\n' "${app_list[@]}" | cut -d'|' -f1 | paste -sd,)
+if [[ -z ${APPS:-} && -n ${INSTALL_APPS:-} ]]; then
+    case ${INSTALL_APPS,,} in y|yes) APPS=all ;; *) APPS=none ;; esac
+fi
+if [[ -z ${APPS:-} && ${ASSUME_YES:-no} == yes ]]; then APPS=all; fi
+if [[ -z ${APPS:-} ]]; then
+    echo; info "Optional apps"
+    n=0
+    for g in "${app_list[@]}"; do
+        d=${g#*|}; n=$((n + 1))
+        title=${d%% (*}; items=""; [[ $d == *" ("* ]] && items=${d#* (} && items=${items%)}
+        printf '   %2d  %-20s %s%s%s\n' "$n" "$title" "$c_dim" "$items" "$c_off"
+    done
+    ask_until apps_pick "Enter = all, n = none, or the numbers you want (e.g. 1 6 10)" "all" \
+        '[[ ${REPLY,,} =~ ^(all|a|n|none)$ || $REPLY =~ ^[0-9\ ,]+$ ]]' "type the numbers, n, or press Enter for all"
+    case ${apps_pick,,} in
+        all|a) APPS=all ;;
+        n|none) APPS=none ;;
+        *) picked=()
+           for i in ${apps_pick//,/ }; do
+               (( i >= 1 && i <= ${#app_list[@]} )) || { warn "no app group $i, skipped"; continue; }
+               g=${app_list[i - 1]}; picked+=("${g%%|*}")
+           done
+           APPS=$(IFS=,; echo "${picked[*]}"); [[ -z $APPS ]] && APPS=none ;;
+    esac
+fi
+case ${APPS,,} in
+    all)  IFS=, read -ra app_sel <<< "$all_ids" ;;
+    none) app_sel=() ;;
+    *)    IFS=, read -ra app_sel <<< "${APPS// /}"
+          ids=(); for id in "${app_sel[@]}"; do
+              # media (VLC, feh) is always installed since 2026-12-05: old answers files may still name it
+              [[ $id == media ]] && continue
+              [[ ",$all_ids," == *",$id,"* ]] || die "unknown app group '$id' in APPS (known: $all_ids)"
+              ids+=("$id")
+          done; app_sel=("${ids[@]}") ;;
+esac
+[[ ${#app_sel[@]} -gt 0 ]] && INSTALL_APPS=yes || INSTALL_APPS=no
+apps_txt=$( [[ ${APPS,,} == all || ${APPS,,} == none ]] && echo "${APPS,,}" || (IFS=,; echo "${app_sel[*]}") )
+
+# Disk encryption (LUKS2 on / and /home). / unlocks with the TPM when there is one (no typing, so
+# remote reboots still work), else with the disk password; /home unlocks with a key file kept inside
+# the encrypted /. A recovery key is generated and shown at the end.
+ask_yn ENCRYPT "Encrypt the disk (LUKS2; unlocks with the TPM if this PC has one, else a password)? y/n" "n"
+has_tpm=no; [[ -e /sys/class/tpm/tpm0 ]] && has_tpm=yes
+if [[ $ENCRYPT == yes ]]; then
+    if [[ -z ${LUKS_PASSWORD:-} ]]; then
+        ask_yn LUKS_SAME "Use your login password as the disk password? y/n" "y"
+        if [[ $LUKS_SAME == yes ]]; then LUKS_PASSWORD=$USER_PASSWORD
+        else ask_password LUKS_PASSWORD "Disk password"; fi
+    fi
+    enc_txt="yes, $([[ $has_tpm == yes ]] && echo "TPM2 auto-unlock + password" || echo "password at boot (no TPM found)")"
+else
+    enc_txt=no
+fi
+
+# Reaching this PC while nobody is at it (asked with the remote / streaming groups; SSH / AUTOLOGIN /
+# WOL=yes in an answers file also work without them). All off unless chosen.
+wired_nics() {  # "name mac" of each wired network card (real hardware or a VM's, no Wi-Fi, no bridges)
+    local d n
+    for d in /sys/class/net/*; do
+        n=${d##*/}
+        if [[ -e $d/device && ! -e $d/wireless && ! -e $d/phy80211 && $(cat "$d/type") == 1 ]]; then
+            echo "$n $(cat "$d/address")"
+        fi
+    done
+}
+nics=$(wired_nics)
+if has_app remote && [[ -z ${SSH:-} && ${ASSUME_YES:-no} != yes ]]; then
+    cat <<'EOF'
+
+  SSH logins: open a terminal on this PC from your other devices. Anyone on the same network can
+  then try your username and password, so only turn it on with a strong password.
+
+EOF
+fi
+if has_app remote; then ask_yn SSH "Allow SSH logins? y/n" "n"; else SSH=${SSH:-no}; ask_yn SSH "" "n"; fi
+if has_app streaming && [[ -z ${WOL:-} && ${ASSUME_YES:-no} != yes ]]; then
+    cat <<'EOF'
+
+  Wake-on-LAN: turn this PC on from another device, e.g. with Moonlight's "Wake PC".
+  Needs a network cable (not Wi-Fi), and usually a setting in the PC's BIOS too. The wake signal
+  only works inside your home network; from elsewhere, a device at home that is on has to send it.
+
+EOF
+fi
+if has_app streaming; then ask_yn WOL "Turn on Wake-on-LAN? y/n" "n"; else WOL=${WOL:-no}; ask_yn WOL "" "n"; fi
+if [[ $WOL == yes && -z $nics ]]; then
+    warn "No wired network card found now; Wake-on-LAN will apply if one is added later."
+fi
+# AUTOLOGIN = no | ondemand (system/usr/local/bin/remote-login, over SSH) | yes
+if has_app streaming && [[ -z ${AUTOLOGIN:-} && ${ASSUME_YES:-no} != yes ]]; then
+    cat <<EOF
+
+  Reaching this PC after a (re)start: Sunshine only runs once you are logged in, so Moonlight can't
+  connect while the PC waits at its login screen.
+    1) Nothing special: log in at the PC first
+    2) Log in from another device when you want to: over SSH, one command logs you in with the
+       screen locked, then Moonlight connects and you type your password there. Turns SSH logins
+       on (use a strong password).
+    3) Always log in by itself at startup, then show the lock screen. ${c_warn}Less safe:${c_off} your account is
+       open behind the lock screen after every start, and for a moment the screen isn't locked yet.
+       Not for laptops or PCs that people you don't trust can get to.
+
+EOF
+    ask_until LOGIN_N "Which one? 1/2/3" "1" '[[ $REPLY =~ ^[123]$ ]]' "type 1, 2 or 3"
+    case $LOGIN_N in 2) AUTOLOGIN=ondemand; SSH=yes ;; 3) AUTOLOGIN=yes ;; *) AUTOLOGIN=no ;; esac
+fi
+AUTOLOGIN=${AUTOLOGIN:-no}; AUTOLOGIN=${AUTOLOGIN,,}
+case $AUTOLOGIN in
+    y|yes) AUTOLOGIN=yes ;; n|no) AUTOLOGIN=no ;;
+    ondemand) [[ $SSH == yes ]] || die "AUTOLOGIN=ondemand needs SSH=yes (it is started over SSH)." ;;
+    *) die "AUTOLOGIN must be no, ondemand or yes (got: $AUTOLOGIN)" ;;
+esac
+login_txt=$AUTOLOGIN; [[ $AUTOLOGIN == ondemand ]] && login_txt="on request over SSH"
+if [[ $AUTOLOGIN == ondemand && $ENCRYPT == yes && $has_tpm != yes ]]; then
+    warn "No TPM: the PC waits for the disk password at every start, before SSH is up. Someone has to type it at the PC."
+fi
+if [[ $AUTOLOGIN == yes && $ENCRYPT == yes ]]; then
+    if [[ $has_tpm == yes ]]; then
+        warn "The TPM unlocks the disk by itself, so with automatic login only the lock screen protects your files."
+    else
+        warn "No TPM: the PC waits for the disk password at every start, before the network is up."
+        warn "Waking it remotely won't get you to the desktop unless someone types that password."
+    fi
+fi
+
+home_txt="${HOME_SIZE} GiB"; free_txt=""
+if [[ $HOME_SIZE == rest ]]; then home_txt="${left} GiB (all that is left)"
+else free_txt="  (${left} - ${HOME_SIZE} = $(( left - HOME_SIZE )) GiB left unallocated)"; fi
+if [[ $INSTALL_MODE == free ]]; then
+    disk_txt="$DISK (${disk_gib} GiB): existing partitions KEPT, using ${free_gib} GiB of free space"
+    [[ $boot_kind == xbootldr ]] && boot_txt="boot 1 GiB (+ existing EFI $existing_esp)" || boot_txt="EFI 1 GiB"
+else
+    disk_txt="$DISK (${disk_gib} GiB) -- WILL BE ERASED"; boot_txt="EFI 1 GiB"
+fi
+cat <<EOF
+
+  Disk      : $disk_txt
+              $boot_txt | / ${ROOT_SIZE} GiB | /home ${home_txt}${free_txt}
+  Hostname  : $HOST_NAME
+  User      : $USERNAME
+  Timezone  : $TIMEZONE   Locale: $LOCALE   Keymap: $KEYMAP
+  Desktop   : ${desk_txt}
+  Apps      : ${apps_txt}     Offline: $OFFLINE
+  Encrypt   : ${enc_txt}
+  Remote    : SSH: ${SSH}, automatic login: ${login_txt}, Wake-on-LAN: ${WOL}
+  Dotfiles  : $DOTFILES_REPO
+
+EOF
+if [[ "${ASSUME_YES:-no}" != yes ]]; then
+    if [[ $INSTALL_MODE == free ]]; then
+        read -rp "Type the disk name ($(basename "$DISK")) to install into its free space: " confirm </dev/tty
+    else
+        read -rp "Type the disk name ($(basename "$DISK")) to erase it and install: " confirm </dev/tty
+    fi
+    [[ "$confirm" == "$(basename "$DISK")" ]] || die "aborted, nothing was changed."
+fi
+
+# ---------------------------------------------------------------- hardware detection
+ucode=()
+grep -q GenuineIntel /proc/cpuinfo && ucode=(intel-ucode)
+grep -q AuthenticAMD /proc/cpuinfo && ucode=(amd-ucode)
+
+gpu=(mesa lib32-mesa)
+gpus=$(lspci -nn | grep -E '\[03(00|02|80)\]' || true)
+grep -q '\[1002:' <<<"$gpus" && gpu+=(vulkan-radeon lib32-vulkan-radeon)
+grep -q '\[8086:' <<<"$gpus" && gpu+=(vulkan-intel lib32-vulkan-intel intel-media-driver)
+nvidia=no
+if grep -q '\[10de:' <<<"$gpus"; then
+    # nvidia-open supports Turing (GTX 16 / RTX 20) and newer, i.e. PCI device IDs from 0x1e00 up.
+    nv_old=no
+    for id in $(grep -o '\[10de:[0-9a-fA-F]\{4\}\]' <<<"$gpus" | cut -c7-10); do (( 16#$id < 16#1e00 )) && nv_old=yes; done
+    if [[ $nv_old == yes ]]; then
+        warn "This NVIDIA GPU is older than Turing (GTX 16 / RTX 20); nvidia-open does not support it."
+        warn "Installing with the open-source nouveau driver. For the proprietary one, after first boot: yay -S nvidia-580xx-dkms"
+    else
+        nvidia=yes
+        gpu+=(nvidia-open-dkms nvidia-utils lib32-nvidia-utils libva-nvidia-driver)
+    fi
+fi
+# VMs: virtio-gpu gives OpenGL (virgl) but no usable Vulkan, so use lavapipe (CPU Vulkan).
+# Needed by Vulkan apps like skwd-wall, and gives Steam its 32-bit Vulkan driver
+# (otherwise pacman picks lib32-nvidia-utils as the first provider).
+grep -q -E '\[(1af4|1b36|1234|15ad):' <<<"$gpus" && gpu+=(vulkan-swrast lib32-vulkan-swrast)
+vm_pkgs=()
+case "$(systemd-detect-virt 2>/dev/null || true)" in
+    kvm|qemu) vm_pkgs=(qemu-guest-agent spice-vdagent) ;;
+    oracle)   vm_pkgs=(virtualbox-guest-utils) ;;
+    vmware)   vm_pkgs=(open-vm-tools) ;;
+esac
+# Firmware Arch's linux-firmware bundle leaves out (the live ISO has it, the installed system wouldn't):
+# Marvell Wi-Fi/Bluetooth (Surface Pro 2-6 and others: mwifiex), detected by loaded driver or PCI vendor 11ab.
+fw=()
+if lsmod | grep -qE '^(mwifiex|mwl8k|libertas|btmrvl|mwlwifi)' || lspci -nn | grep -q '\[11ab:'; then
+    fw+=(linux-firmware-marvell)
+fi
+# Fingerprint reader that libfprint supports: systemd ships the list of USB ids. The lock screen takes
+# fingerprints as soon as fprintd is there and a finger is enrolled.
+fp=()
+fp_list=/usr/lib/udev/hwdb.d/60-autosuspend-fingerprint-reader.hwdb
+if [[ -f $fp_list ]]; then
+    for d in /sys/bus/usb/devices/*/idVendor; do
+        [[ -e $d ]] || continue
+        id="usb:v$(cat "$d")p$(cat "${d%/*}/idProduct")"
+        if grep -q -i -F "$id" "$fp_list"; then fp=(fprintd); break; fi
+    done
+fi
+info "CPU microcode: ${ucode[*]:-none}. GPU packages: ${gpu[*]}. VM tools: ${vm_pkgs[*]:-none}. Extra firmware: ${fw[*]:-none}. Fingerprint: ${fp[*]:-no supported reader}"
+
+# ---------------------------------------------------------------- partition + format
+info "Partitioning $DISK"
+umount -R "$MNT" 2>/dev/null || true
+cryptsetup close home 2>/dev/null || true; cryptsetup close root 2>/dev/null || true   # from an earlier run
+swapoff -a || true
+home_end=0; [[ $HOME_SIZE != rest ]] && home_end="+${HOME_SIZE}G"
+BOOT_MNT=/boot   # where the EFI partition is mounted (/efi next to an XBOOTLDR /boot)
+if [[ $INSTALL_MODE == free ]]; then
+    # Only new partitions, placed one after another inside the largest free block found above
+    # (explicit sectors: sgdisk's default "largest block" could jump to another gap).
+    for p in $(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}'); do
+        findmnt -rn -S "$p" >/dev/null && die "$p is mounted; unmount it first."
+    done
+    nextnum() { local n=1; while sgdisk -i "$n" "$DISK" 2>/dev/null | grep -q '^Partition GUID code'; do n=$((n+1)); done; echo $n; }
+    lastsec() { sgdisk -i "$1" "$DISK" | sed -n 's/^Last sector: \([0-9]*\).*/\1/p'; }
+    newpart() {  # newpart START END(+NG or sector) TYPE LABEL -> partition number
+        local n; n=$(nextnum)
+        sgdisk -n "$n:$1:$2" -t "$n:$3" -c "$n:$4" "$DISK" >/dev/null || die "creating partition $n failed (nothing else was changed)"
+        echo "$n"
+    }
+    if [[ $boot_kind == xbootldr ]]; then n_boot=$(newpart "$free_s" +1G ea00 arch-boot)
+    else n_boot=$(newpart "$free_s" +1G ef00 EFI); fi
+    n_root=$(newpart $(( $(lastsec "$n_boot") + 1 )) +"${ROOT_SIZE}"G 8304 root)
+    [[ $home_end == 0 ]] && home_end=$free_e
+    n_home=$(newpart $(( $(lastsec "$n_root") + 1 )) "$home_end" 8302 home)
+    partprobe "$DISK"; udevadm settle
+    P_BOOT=$(part "$n_boot") P_ROOT=$(part "$n_root") P_HOME=$(part "$n_home")
+    for p in "$P_BOOT" "$P_ROOT" "$P_HOME"; do wipefs -aq "$p"; done   # stale signatures in the old free space
+    if [[ $boot_kind == xbootldr ]]; then
+        P_EFI=$existing_esp BOOT_MNT=/efi
+        mkfs.fat -F32 -n BOOT "$P_BOOT" >/dev/null
+    else
+        P_EFI=$P_BOOT
+        mkfs.fat -F32 -n EFI "$P_EFI" >/dev/null
+    fi
+else
+    wipefs -af "$DISK"
+    sgdisk -Z "$DISK" >/dev/null
+    sgdisk -n1:0:+1G -t1:ef00 -c1:EFI \
+           -n2:0:+"${ROOT_SIZE}"G -t2:8304 -c2:root \
+           -n3:0:"$home_end" -t3:8302 -c3:home "$DISK" >/dev/null
+    partprobe "$DISK"; udevadm settle
+    P_EFI=$(part 1) P_ROOT=$(part 2) P_HOME=$(part 3)
+    mkfs.fat -F32 -n EFI "$P_EFI" >/dev/null
+fi
+DEV_ROOT=$P_ROOT DEV_HOME=$P_HOME
+if [[ $ENCRYPT == yes ]]; then
+    info "Encrypting / and /home (LUKS2)"
+    home_key=$(mktemp); chmod 600 "$home_key"
+    head -c 64 /dev/urandom > "$home_key"
+    printf '%s' "$LUKS_PASSWORD" | cryptsetup luksFormat --type luks2 --batch-mode --label root-crypt "$P_ROOT" --key-file=-
+    printf '%s' "$LUKS_PASSWORD" | cryptsetup open --key-file=- "$P_ROOT" root
+    cryptsetup luksFormat --type luks2 --batch-mode --label home-crypt "$P_HOME" --key-file="$home_key"
+    # the password opens /home too (rescue from a live USB), besides the key file
+    printf '%s' "$LUKS_PASSWORD" | cryptsetup luksAddKey --key-file="$home_key" "$P_HOME" -
+    cryptsetup open --key-file="$home_key" "$P_HOME" home
+    DEV_ROOT=/dev/mapper/root DEV_HOME=/dev/mapper/home
+fi
+mkfs.ext4 -q -F -L root "$DEV_ROOT"
+mkfs.ext4 -q -F -L home "$DEV_HOME"
+mount "$DEV_ROOT" "$MNT"
+mount --mkdir -o umask=0077 "$P_EFI" "$MNT$BOOT_MNT"
+[[ $BOOT_MNT == /efi ]] && mount --mkdir -o umask=0077 "$P_BOOT" "$MNT/boot"
+mount --mkdir "$DEV_HOME" "$MNT/home"
+
+# ---------------------------------------------------------------- packages
+enable_multilib() { sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' "$1"; }
+sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 5/' /etc/pacman.conf
+enable_multilib /etc/pacman.conf
+
+pkgs=( $(pkgs_from "$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt" "${desk_lists[@]}") "${ucode[@]}" "${gpu[@]}" "${vm_pkgs[@]}" "${fw[@]}" "${fp[@]}" )
+[[ $INSTALL_APPS == yes ]] && pkgs+=( $(group_pkgs "$PKG_DIR/apps.txt" "${app_sel[@]}") )
+aur_failed=()
+aur=( $(pkgs_from "$PKG_DIR/desktop-aur.txt") )
+[[ $INSTALL_APPS == yes ]] && aur+=( $(group_pkgs "$PKG_DIR/apps-aur.txt" "${app_sel[@]}") )
+
+pacstrap_conf=/etc/pacman.conf
+if [[ $OFFLINE == yes ]]; then
+    # AUR packages are pre-built into the offline repo, so they install like any other.
+    for p in "${aur[@]}"; do [[ $p == yay ]] && pkgs+=(yay-bin) || pkgs+=("$p"); done; aur=()
+    pacstrap_conf=/tmp/pacman-offline.conf
+    cat > "$pacstrap_conf" <<EOF
+[options]
+Architecture = auto
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+[offline]
+SigLevel = Optional TrustAll
+Server = file://$OFFLINE_REPO
+EOF
+else
+    info "Refreshing keyring"
+    pacman -Sy --noconfirm --needed archlinux-keyring
+fi
+
+# keymap before pacstrap: mkinitcpio runs during it and warns when vconsole.conf is missing
+install -Dm644 /dev/stdin "$MNT/etc/vconsole.conf" <<<"KEYMAP=$KEYMAP"
+info "Installing ${#pkgs[@]} packages (pacstrap)"
+pacstrap -K -C "$pacstrap_conf" "$MNT" "${pkgs[@]}"
+genfstab -U "$MNT" >> "$MNT/etc/fstab"
+if [[ $ENCRYPT == yes ]]; then
+    # /home opens at boot with this key file (systemd-cryptsetup finds /etc/cryptsetup-keys.d/<name>.key)
+    install -Dm400 "$home_key" "$MNT/etc/cryptsetup-keys.d/home.key"; shred -u "$home_key"
+    chmod 700 "$MNT/etc/cryptsetup-keys.d"
+    echo "home UUID=$(blkid -s UUID -o value "$P_HOME") none luks,discard" >> "$MNT/etc/crypttab"
+fi
+
+# target keeps the normal online pacman.conf, with multilib + parallel downloads
+sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 5/' "$MNT/etc/pacman.conf"
+sed -i -e 's/^#Color$/Color/' -e 's/^#VerbosePkgLists$/VerbosePkgLists/' "$MNT/etc/pacman.conf"
+grep -q '^ILoveCandy' "$MNT/etc/pacman.conf" || sed -i '/^ParallelDownloads/a ILoveCandy' "$MNT/etc/pacman.conf"   # pac-man progress bar
+enable_multilib "$MNT/etc/pacman.conf"
+
+# ---------------------------------------------------------------- system config
+info "Configuring system"
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$MNT/etc/localtime"
+if [[ $INSTALL_MODE == wipe ]]; then
+    # the check above ran before $DISK was erased: Windows that was on it is gone now, so only
+    # Windows on another disk still counts (a Surface that came with Windows got a local-time
+    # clock and booted 5 h off until NTP fixed it)
+    windows=no
+    lsblk -lnpo NAME,PKNAME,FSTYPE 2>/dev/null | awk -v d="$DISK" \
+        '$1 != d && $2 != d && tolower($NF) ~ /^(ntfs|bitlocker)$/' | grep -q . && windows=yes
+fi
+if [[ $windows == yes ]]; then
+    # Windows keeps the hardware clock in local time; match it, or one of them is hours off
+    in_chroot "hwclock --systohc --localtime"
+else
+    in_chroot "hwclock --systohc"
+fi
+sed -i "s/^#\(${LOCALE//./\\.} \)/\1/" "$MNT/etc/locale.gen"
+grep -q "^${LOCALE} " "$MNT/etc/locale.gen" || echo "$LOCALE UTF-8" >> "$MNT/etc/locale.gen"
+in_chroot "locale-gen" >/dev/null
+echo "LANG=$LOCALE" > "$MNT/etc/locale.conf"
+echo "KEYMAP=$KEYMAP" > "$MNT/etc/vconsole.conf"
+echo "$HOST_NAME" > "$MNT/etc/hostname"
+cat > "$MNT/etc/hosts" <<EOF
+127.0.0.1   localhost
+::1         localhost
+127.0.1.1   $HOST_NAME.localdomain $HOST_NAME
+EOF
+# default cursor theme (otherwise apps and VM viewers fall back to the X11 "X" cursor)
+printf '[Icon Theme]\nInherits=Adwaita\n' | install -Dm644 /dev/stdin "$MNT/usr/share/icons/default/index.theme"
+cat > "$MNT/etc/systemd/zram-generator.conf" <<'EOF'
+[zram0]
+zram-size = min(ram / 2, 8192)
+compression-algorithm = zstd
+EOF
+
+# bootloader: systemd-boot
+# Next to another OS, the EFI partition's fallback loader (EFI/BOOT/BOOTX64.EFI, Windows' own copy of
+# its boot manager) and an existing loader.conf are kept: bootctl would replace them.
+loader_conf="$MNT$BOOT_MNT/loader/loader.conf"
+fallback="$MNT$BOOT_MNT/EFI/BOOT/BOOTX64.EFI"; fallback_keep=""
+if [[ $INSTALL_MODE == free ]]; then
+    [[ -f $fallback ]] && { fallback_keep=$(mktemp); cp "$fallback" "$fallback_keep"; }
+    [[ -f $loader_conf ]] && cp "$loader_conf" "$loader_conf.before-arch"
+fi
+if [[ $BOOT_MNT == /efi ]]; then
+    in_chroot "bootctl install --esp-path=/efi --boot-path=/boot"
+else
+    in_chroot "bootctl install"
+fi
+[[ -n $fallback_keep ]] && { cp "$fallback_keep" "$fallback"; rm -f "$fallback_keep"; }
+# Boot the new system next time even if the USB stick is still in (firmware usually prefers USB)
+bootnum=$(efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\? *Linux Boot Manager.*/\1/p' | head -1)
+[[ -n "$bootnum" ]] && efibootmgr -q --bootnext "$bootnum" 2>/dev/null || true
+root_uuid=$(blkid -s UUID -o value "$DEV_ROOT")
+root_args="root=UUID=$root_uuid"
+if [[ $ENCRYPT == yes ]]; then
+    luks_uuid=$(blkid -s UUID -o value "$P_ROOT")
+    luks_opts=discard; [[ $has_tpm == yes ]] && luks_opts+=",tpm2-device=auto"
+    root_args="rd.luks.name=$luks_uuid=root rd.luks.options=$luks_uuid=$luks_opts root=/dev/mapper/root"
+fi
+initrds=""; for u in "${ucode[@]}"; do initrds+="initrd  /$u.img"$'\n'; done
+# loader.conf lives on the EFI partition; the entries + kernels on /boot (the same one, or XBOOTLDR).
+# systemd-boot finds Windows (EFI/Microsoft/Boot/bootmgfw.efi) by itself and lists it.
+mkdir -p "$MNT$BOOT_MNT/loader" "$MNT/boot/loader/entries"
+# next to another system: entries named after the host, so two installs (or another distro's
+# systemd-boot entries, which the menu also shows) can't clash on "arch.conf"
+entry_id=arch entry_title="Arch Linux"
+if [[ $INSTALL_MODE == free ]]; then
+    h=${HOST_NAME//[^a-zA-Z0-9_-]/}; entry_id="arch-${h:-free}" entry_title="Arch Linux ($HOST_NAME)"
+fi
+cat > "$loader_conf" <<EOF
+default  ${entry_id}.conf
+timeout  $( [[ $windows == yes || $INSTALL_MODE == free ]] && echo 5 || echo 3 )
+console-mode max
+editor   no
+EOF
+for kind in "" "-fallback"; do
+    cat > "$MNT/boot/loader/entries/$entry_id$kind.conf" <<EOF
+title   ${entry_title}${kind:+ (fallback initramfs)}
+linux   /vmlinuz-linux
+${initrds}initrd  /initramfs-linux$kind.img
+options $root_args rw${kind:- quiet}
+EOF
+done
+if [[ $INSTALL_MODE == free ]]; then
+    # e.g. EFI/ubuntu/shimx64.efi (GRUB). The entry has to live on the EFI partition next to its file.
+    esp_root="$MNT$BOOT_MNT"
+    for d in "$esp_root"/EFI/*/; do
+        vendor=$(basename "$d")
+        case ${vendor,,} in microsoft|systemd|boot|linux|tools) continue ;; esac
+        ldr=""
+        for f in shimx64.efi grubx64.efi; do
+            ldr=$(find "$d" -maxdepth 1 -iname "$f" -print -quit); [[ -n $ldr ]] && break
+        done
+        [[ -n $ldr ]] || ldr=$(find "$d" -maxdepth 1 -iname '*.efi' ! -iname 'mm*.efi' ! -iname 'fb*.efi' -print -quit)
+        [[ -n $ldr ]] || continue
+        kind=""; [[ ${ldr,,} == *shim* || ${ldr,,} == *grub* ]] && kind=" (GRUB)"
+        name=${vendor^}; [[ ${vendor,,} == opensuse ]] && name=openSUSE
+        mkdir -p "$esp_root/loader/entries"
+        printf 'title   %s\nefi     %s\n' "$name$kind" "${ldr#"$esp_root"}" \
+            > "$esp_root/loader/entries/other-${vendor,,}.conf"
+        info "Boot menu: added $name$kind (${ldr#"$esp_root"})"
+    done
+fi
+# Microsoft Surface: the touchscreen and pen (IPTS, Surface Pro 4 and later) only work with the
+# linux-surface kernel + iptsd, from the linux-surface project's own repository (online installs).
+# Its boot entry is a copy of the normal one with the kernel files swapped; the normal kernel stays
+# in the menu as a fallback.
+# Not the Surface Go line: its touchscreen and pen are ordinary (ELAN, I2C) and work with the normal kernel.
+if [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == "Microsoft Corporation" \
+      && $(cat /sys/class/dmi/id/product_name 2>/dev/null) == Surface* \
+      && $(cat /sys/class/dmi/id/product_name 2>/dev/null) != "Surface Go"* ]]; then
+    if [[ $OFFLINE == yes ]]; then
+        warn "Surface: touch and pen need the linux-surface kernel, which isn't on this offline USB."
+        warn "After the first boot, online: see https://github.com/linux-surface/linux-surface/wiki/Installation-and-Setup#arch"
+    else
+        info "Surface: adding the linux-surface kernel + iptsd (touchscreen and pen)"
+        if in_chroot "curl -fsSL https://raw.githubusercontent.com/linux-surface/linux-surface/master/pkg/keys/surface.asc | pacman-key --add - \
+                && pacman-key --lsign-key 56C464BAAC421453" >/dev/null 2>&1; then
+            printf '\n[linux-surface]\nServer = https://pkg.surfacelinux.com/arch/\n' >> "$MNT/etc/pacman.conf"
+            if in_chroot "pacman -Sy --noconfirm --needed linux-surface linux-surface-headers iptsd" \
+               && [[ -f $MNT/boot/vmlinuz-linux-surface && -f $MNT/boot/initramfs-linux-surface.img ]]; then
+                sed -e "s#^title .*#title   ${entry_title} (Surface kernel)#" \
+                    -e 's#^linux .*#linux   /vmlinuz-linux-surface#' \
+                    -e 's#^initrd  */initramfs-linux\.img$#initrd  /initramfs-linux-surface.img#' \
+                    "$MNT/boot/loader/entries/$entry_id.conf" > "$MNT/boot/loader/entries/$entry_id-surface.conf"
+                if grep -q 'initramfs-linux-surface.img' "$MNT/boot/loader/entries/$entry_id-surface.conf"; then
+                    sed -i "s/^default .*/default  ${entry_id}-surface.conf/" "$loader_conf"
+                else
+                    warn "Surface: couldn't write its boot entry; booting the normal kernel."
+                    rm -f "$MNT/boot/loader/entries/$entry_id-surface.conf"
+                fi
+            else
+                warn "Surface: installing linux-surface failed; touch/pen won't work until it's installed."
+            fi
+        else
+            warn "Surface: couldn't add the linux-surface signing key; skipping (touch/pen won't work yet)."
+        fi
+    fi
+    # Surface Pro 4: at iptsd's defaults a finger often vanished for 20-50 ms and came back as a new
+    # touch (swipes chopped up, gestures missed); measured on one, these settings fixed it (2026-12-05).
+    # Written even offline, ready for when iptsd gets installed.
+    if [[ $(cat /sys/class/dmi/id/product_name 2>/dev/null) == "Surface Pro 4" ]]; then
+        mkdir -p "$MNT/etc/iptsd.d"
+        printf '%s\n' "# Surface Pro 4: fingers dropped out mid-touch at the defaults (24 / 20 / 0.2 / 2.5)" \
+            "[Contacts]" "ActivationThreshold = 20" "DeactivationThreshold = 16" "SizeMin = 0.1" "AspectMax = 3.5" \
+            > "$MNT/etc/iptsd.d/50-touch-tuning.conf"
+    fi
+fi
+if [[ $nvidia == yes ]]; then
+    info "NVIDIA: early KMS, compositor VRAM profile, suspend services"
+    # Wayland compositors want the NVIDIA DRM driver loaded early (avoids black screen / flicker at login)
+    sed -i -E 's/^MODULES=\(\)/MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)/; /^HOOKS=/ s/ kms / /' "$MNT/etc/mkinitcpio.conf"
+    sed -i '/^options / s/$/ nvidia_drm.modeset=1/' "$MNT"/boot/loader/entries/"$entry_id"*.conf
+    # NVIDIA reserves a large buffer pool per Wayland compositor; this profile (from the niri docs)
+    # cuts niri's VRAM use from ~1 GB to ~100 MB.
+    install -Dm644 /dev/stdin "$MNT/etc/nvidia/nvidia-application-profiles-rc.d/50-limit-free-buffer-pool-in-wayland-compositors.json" <<'EOF'
+{
+    "rules": [
+        { "pattern": { "feature": "procname", "matches": "niri" }, "profile": "Limit Free Buffer Pool On Wayland Compositors" },
+        { "pattern": { "feature": "procname", "matches": "umbriel" }, "profile": "Limit Free Buffer Pool On Wayland Compositors" }
+    ],
+    "profiles": [
+        { "name": "Limit Free Buffer Pool On Wayland Compositors", "settings": [ { "key": "GLVidHeapReuseRatio", "value": 0 } ] }
+    ]
+}
+EOF
+fi
+[[ $ENCRYPT == yes ]] && sed -i '/^HOOKS=/ s/ block / block sd-encrypt /' "$MNT/etc/mkinitcpio.conf"
+in_chroot "mkinitcpio -P" >/dev/null
+if [[ $ENCRYPT == yes ]]; then
+    pwfile="$MNT/root/.luks-pw"; install -m600 /dev/null "$pwfile"; printf '%s' "$LUKS_PASSWORD" > "$pwfile"
+    # Recovery key: opens / if both the TPM and the password fail. Shown at the end; keep it safe.
+    recovery_key=$(in_chroot "systemd-cryptenroll --unlock-key-file=/root/.luks-pw --recovery-key $P_ROOT" 2>/dev/null \
+                   | grep -E -o '([a-z]{8}-){7}[a-z]{8}' | head -1 || true)
+    [[ -n $recovery_key ]] || warn "Couldn't create a LUKS recovery key; the disk password still works."
+    if [[ $has_tpm == yes ]]; then
+        # bound to PCR 7 (Secure Boot state): survives kernel updates; after firmware/Secure Boot
+        # changes it asks for the password once, then re-enroll (see ~/DISK-ENCRYPTION.txt)
+        if in_chroot "systemd-cryptenroll --unlock-key-file=/root/.luks-pw --tpm2-device=auto --tpm2-pcrs=7 $P_ROOT" >/dev/null 2>&1; then
+            info "TPM2 enrolled: / unlocks by itself at boot"
+        else
+            warn "TPM2 enrollment failed; / will ask for the disk password at boot."; has_tpm=no
+        fi
+    fi
+    shred -u "$pwfile"
+fi
+
+# user
+groups=wheel
+for g in docker libvirt kvm input video; do in_chroot "getent group $g" >/dev/null && groups+=",$g"; done
+in_chroot "useradd -m -G $groups -s /bin/zsh $USERNAME"
+printf '%s:%s\n' "$USERNAME" "$USER_PASSWORD" | arch-chroot "$MNT" chpasswd
+in_chroot "passwd -l root" >/dev/null
+echo '%wheel ALL=(ALL:ALL) ALL' > "$MNT/etc/sudoers.d/10-wheel"
+chmod 440 "$MNT/etc/sudoers.d/10-wheel"
+# on-screen keyboard + controller mouse mode (scripts/input/) create virtual input devices:
+# let the logged-in user open /dev/uinput (Steam and Sunshine ship the same rule)
+echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' \
+    | install -Dm644 /dev/stdin "$MNT/etc/udev/rules.d/60-uinput-user.rules"
+
+# desktop defaults (users can still change them)
+# dark mode system-wide: Firefox, GTK4/libadwaita apps and the desktop portal follow this
+install -Dm644 /dev/stdin "$MNT/etc/dconf/profile/user" <<'EOF'
+user-db:user
+system-db:local
+EOF
+install -Dm644 /dev/stdin "$MNT/etc/dconf/db/local.d/00-arch-desktop" <<'EOF'
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+EOF
+in_chroot "dconf update"
+# Firefox: vertical tabs and dark websites by default (autoconfig accepts any pref, unlike policies.json)
+if [[ -d "$MNT/usr/lib/firefox" ]]; then
+    install -Dm644 /dev/stdin "$MNT/usr/lib/firefox/defaults/pref/arch-desktop-autoconfig.js" <<'EOF'
+pref("general.config.filename", "arch-desktop.cfg");
+pref("general.config.obscure_value", 0);
+EOF
+    install -Dm644 /dev/stdin "$MNT/usr/lib/firefox/arch-desktop.cfg" <<'EOF'
+// Arch desktop defaults, set by the installer. These are defaults: change them in Firefox as usual.
+defaultPref("sidebar.revamp", true);
+defaultPref("sidebar.verticalTabs", true);
+defaultPref("layout.css.prefers-color-scheme.content-override", 0);
+EOF
+fi
+
+# services
+svc=(NetworkManager sddm bluetooth fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer)
+[[ $nvidia == yes ]] && svc+=(nvidia-suspend nvidia-resume nvidia-hibernate)
+for s in qemu-guest-agent vboxservice vmtoolsd; do [[ -e "$MNT/usr/lib/systemd/system/$s.service" ]] && svc+=("$s"); done
+# Docker and libvirt start on first use (socket activation), not at every boot: less background work and
+# battery drain. Containers that must come back after a reboot need: sudo systemctl enable docker.service
+for s in docker libvirtd; do [[ -e "$MNT/usr/lib/systemd/system/$s.socket" ]] && svc+=("$s.socket"); done
+# printing: CUPS starts when something prints; avahi finds network printers. mdns_minimal lets programs
+# look up the ".local" names those printers use.
+for s in cups.socket cups.path avahi-daemon.service; do [[ -e "$MNT/usr/lib/systemd/system/$s" ]] && svc+=("$s"); done
+if ! grep -q mdns "$MNT/etc/nsswitch.conf"; then
+    sed -i -E '/^hosts:/ s/ (resolve|files|dns)/ mdns_minimal [NOTFOUND=return] \1/' "$MNT/etc/nsswitch.conf"
+fi
+if has_app remote; then svc+=(tailscaled); fi
+if [[ $SSH == yes ]]; then svc+=(sshd); fi
+in_chroot "systemctl enable ${svc[*]}" 2>&1 | grep -v '^Created symlink' || true
+
+# makepkg's default OPTIONS include `debug`, so every AUR build also made a *-debug package
+# that yay then installed. Turn it off for the installer's builds and for later `yay` runs.
+mkdir -p "$MNT/etc/makepkg.conf.d"
+printf '%s\n' '# arch-desktop installer: no separate *-debug packages for AUR builds' \
+    'OPTIONS=("${OPTIONS[@]/#debug/!debug}")' > "$MNT/etc/makepkg.conf.d/no-debug.conf"
+
+# ---------------------------------------------------------------- AUR (online only)
+if (( ${#aur[@]} )); then
+    info "Building AUR packages with yay: ${aur[*]}"
+    echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > "$MNT/etc/sudoers.d/99-installer"
+    as_user "git clone -q https://aur.archlinux.org/yay-bin.git /tmp/yay-bin && cd /tmp/yay-bin && makepkg -si --noconfirm"
+    rest=(); for p in "${aur[@]}"; do [[ $p == yay ]] || rest+=("$p"); done
+    # Rust crates pinned to old openssl-sys (e.g. wttrbar) refuse OpenSSL 4; build them against openssl-3.
+    ssl_env="OPENSSL_INCLUDE_DIR=/usr/include/openssl-3 OPENSSL_LIB_DIR=/usr/lib/openssl-3"
+    # Quickshell (C++) and pwvucontrol (Rust) need ~1-1.5 GB per compile job: on small machines
+    # (Surface Pro 4: 4 cores, 4 GB, the live ISO itself in RAM, no swap) -j4 ran out of memory and
+    # both were silently missing after install. So: one job per ~1.5 GB of RAM, a temporary swap
+    # file on the new disk while building, and failed packages retried once with a single job.
+    # The limit has to reach every build tool: MAKEFLAGS is only read by make; Quickshell builds with
+    # CMake + Ninja (CMAKE_BUILD_PARALLEL_LEVEL, else Ninja runs nproc+2 jobs whatever MAKEFLAGS says)
+    # and Rust with cargo (CARGO_BUILD_JOBS). Low-memory machines keep the limit for later `yay` runs.
+    mem_kb=$(awk '/^MemTotal/ {print $2}' /proc/meminfo)
+    jobs=$(( mem_kb / 1500000 )); (( jobs < 1 )) && jobs=1; (( jobs > $(nproc) )) && jobs=$(nproc)
+    jobs_env() { echo "MAKEFLAGS=-j$1 CMAKE_BUILD_PARALLEL_LEVEL=$1 CARGO_BUILD_JOBS=$1"; }
+    if (( jobs < $(nproc) )); then
+        printf '%s\n' "# arch-desktop installer: $(( mem_kb / 1024 / 1024 + 1 )) GB RAM, ~1.5 GB per compile job, so at most $jobs at once" \
+            "# (more ran out of memory building Quickshell). Delete this file after adding RAM." \
+            "MAKEFLAGS=\"-j$jobs\"" "export CMAKE_BUILD_PARALLEL_LEVEL=$jobs CARGO_BUILD_JOBS=$jobs" \
+            > "$MNT/etc/makepkg.conf.d/jobs.conf"
+    fi
+    # A single file of lsfg-vk needs 8 GB to compile (measured 2026-12: gcc 16, lsfg-vk 2.1), whatever the job
+    # limit. So RAM + swap = 14 GB, on the new partition with the most room (leaving 6 GB of it free).
+    swapf=""; swap_mb=$(( 14336 - mem_kb / 1024 ))
+    if (( swap_mb > 0 )) && ! swapon --show=NAME --noheadings | grep -q .; then
+        read -r room dir < <(df -BM --output=avail,target "$MNT/var/tmp" "$MNT/home" | tail -n +2 | sort -rn | head -1)
+        room=$(( ${room%M} - 6144 )); (( swap_mb > room )) && swap_mb=$room
+        swapf="$dir/.installer.swap"
+        if (( swap_mb > 512 )) && fallocate -l "${swap_mb}M" "$swapf" 2>/dev/null && chmod 600 "$swapf" && mkswap -q "$swapf" && swapon "$swapf"; then
+            info "$(( mem_kb / 1024 / 1024 + 1 )) GB of memory: $(( (swap_mb + 512) / 1024 )) GB temporary swap for the AUR builds, $jobs build job(s)"
+        else rm -f "$swapf"; swapf=""; fi
+    fi
+    as_user "env $(jobs_env $jobs) $ssl_env yay -S --needed --noconfirm --answerdiff None --answerclean None --removemake ${rest[*]}" \
+        || warn "yay reported errors, checking which AUR packages are missing"
+    retry=(); for p in "${rest[@]}"; do in_chroot "pacman -Q $p" >/dev/null 2>&1 || retry+=("$p"); done
+    if (( ${#retry[@]} )); then
+        info "Retrying with one build job: ${retry[*]}"
+        as_user "env $(jobs_env 1) $ssl_env yay -S --needed --noconfirm --answerdiff None --answerclean None --removemake ${retry[*]}" || true
+    fi
+    [[ -n $swapf ]] && { swapoff "$swapf"; rm -f "$swapf"; }
+    rm -f "$MNT/etc/sudoers.d/99-installer"
+    for p in "${rest[@]}"; do in_chroot "pacman -Q $p" >/dev/null 2>&1 || aur_failed+=("$p"); done
+fi
+
+# ---------------------------------------------------------------- dotfiles + theme
+info "Applying dotfiles from $DOTFILES_REPO"
+# staged in /var/tmp: arch-chroot mounts a fresh tmpfs over the target's /tmp
+stage=/var/tmp/installer; mkdir -p "$MNT$stage"
+cp "$THEME_FILE" "$MNT$stage/theme.json"
+src="$DOTFILES_REPO"
+if [[ -d "$DOTFILES_REPO" ]]; then   # local snapshot (offline ISO): copy it into the target
+    cp -a "$DOTFILES_REPO" "$MNT$stage/dotfiles"; src="file://$stage/dotfiles"
+fi
+in_chroot "chown -R $USERNAME: $stage"
+as_user "chezmoi init --apply '$src'"
+# installed from a local snapshot: future updates come from the repo's real address instead
+if [[ -d "$DOTFILES_REPO" && -n "$DOTFILES_UPDATE_URL" ]]; then
+    as_user "git -C ~/.local/share/chezmoi remote set-url origin '$DOTFILES_UPDATE_URL'" \
+        && info "Dotfile updates: $DOTFILES_UPDATE_URL (chezmoi update, or rofi \"Update\")" \
+        || warn "couldn't set the dotfiles update address; later: chezmoi git -- remote set-url origin $DOTFILES_UPDATE_URL"
+fi
+# nvim plugins prebuilt by build-offline-repo.sh (otherwise nvim installs them on first start online)
+if [[ $OFFLINE == yes && -f "$OFFLINE_REPO/nvim-plugins.tar.zst" ]]; then
+    as_user "mkdir -p ~/.local/share/nvim"
+    tar -C "$MNT/home/$USERNAME/.local/share/nvim" --zstd -xf "$OFFLINE_REPO/nvim-plugins.tar.zst" \
+        && in_chroot "chown -R $USERNAME: /home/$USERNAME/.local/share/nvim" \
+        || warn "nvim plugins couldn't be unpacked; nvim installs them on first start with internet."
+fi
+# Pokedaisy (GB/GBA/DS, not packaged): from the offline repo, else downloaded from pokedaisy.com
+if has_app emulators; then
+    pd=""
+    if [[ $OFFLINE == yes && -f "$OFFLINE_REPO/pokedaisy-linux-x86_64.zip" ]]; then
+        cp "$OFFLINE_REPO/pokedaisy-linux-x86_64.zip" "$MNT$stage/" && in_chroot "chown $USERNAME: $stage/pokedaisy-linux-x86_64.zip"
+        pd="$stage/pokedaisy-linux-x86_64.zip"
+    fi
+    as_user "~/scripts/games/install-pokedaisy.sh $pd" \
+        || warn "Pokedaisy wasn't installed; later run ~/scripts/games/install-pokedaisy.sh with internet."
+fi
+# Sunshine: a default config (its web UI asks for a username/password on first visit)
+if has_app streaming; then
+    as_user "mkdir -p ~/.config/sunshine && [ -f ~/.config/sunshine/sunshine.conf ] || cat > ~/.config/sunshine/sunshine.conf" <<EOF
+# Sunshine: stream this PC to Moonlight. Settings: https://localhost:47990 (first visit: pick a
+# username + password, then pair Artemis / Moonlight there with the PIN it shows). The desktop starts Sunshine at login.
+capture = kms
+# Stream one screen only, e.g. an HDMI dummy plug (niri msg outputs lists the names). The stream
+# hook then switches it to the resolution/refresh Moonlight asks for:
+# output_name = HDMI-A-1
+# stream hook: keeps the PC from locking while a client is connected, touch-mode.sh STREAM_AUTOSTART
+global_prep_cmd = [{"do":"/home/$USERNAME/scripts/sunshine-prep.sh do","undo":"/home/$USERNAME/scripts/sunshine-prep.sh undo"}]
+EOF
+fi
+# rofi-contrast runs directly: wal -o starts its script detached, which the chroot can cut short
+as_user "wal -n -s -t -e -q --theme $stage/theme.json && python3 \$HOME/scripts/rofi-contrast.py" || warn "pywal theme failed; colors fall back to defaults."
+rm -rf "${MNT:?}$stage"
+
+# login screen theme matching the lock screen (background: the default wallpaper until
+# ~/scripts/sddm-sync-background.sh copies the user's own)
+sys_src="$MNT/home/$USERNAME/.local/share/chezmoi/system"
+if [[ -d "$sys_src/usr/share/sddm/themes/niri-lock" ]]; then
+    cp -r "$sys_src/usr/share/sddm/themes/niri-lock" "$MNT/usr/share/sddm/themes/"
+    install -Dm644 "$sys_src/etc/sddm.conf.d/10-theme.conf" "$MNT/etc/sddm.conf.d/10-theme.conf"
+    wp=$(ls "$SCRIPT_DIR"/wallpapers/* 2>/dev/null | head -1)
+    [[ -n "$wp" ]] && install -m644 "$wp" "$MNT/usr/share/sddm/themes/niri-lock/background"
+fi
+
+# Automatic login. The lock screen is what makes this acceptable: niri and Umbriel run
+# "lock.sh --if-autologin" at startup, which reads the [Autologin] section below. No Quickshell
+# (its AUR build can fail) = no lock screen, so then it stays off.
+if [[ $AUTOLOGIN != no ]]; then
+    if [[ -x "$MNT/usr/bin/quickshell" && -x "$MNT/home/$USERNAME/scripts/quickshell/lock.sh" ]]; then
+        first=niri; [[ $DESKTOPS == umbriel ]] && first=umbriel
+        # Session empty = the desktop used last, so choosing another one at the login screen (after a
+        # logout) sticks. SDDM has no "last" yet on a new system and would show the login screen: give it one.
+        if [[ $AUTOLOGIN == ondemand ]]; then
+            # "sudo remote-login" over SSH, without a password for exactly that command; the link points
+            # to nothing (= no automatic login) except while remote-login runs
+            install -Dm755 "$sys_src/usr/local/bin/remote-login" "$MNT/usr/local/bin/remote-login"
+            ln -sfn /run/remote-login.conf "$MNT/etc/sddm.conf.d/99-remote-login.conf"
+            echo "$USERNAME ALL=(root) NOPASSWD: /usr/local/bin/remote-login \"\"" \
+                | install -Dm440 /dev/stdin "$MNT/etc/sudoers.d/remote-login"
+            in_chroot "visudo -cqf /etc/sudoers.d/remote-login" || { rm -f "$MNT/etc/sudoers.d/remote-login"; warn "sudo rule for remote-login not accepted; it will ask for your password."; }
+        else
+        install -Dm644 /dev/stdin "$MNT/etc/sddm.conf.d/20-autologin.conf" <<EOF
+# Log in without a password at startup; the lock screen comes up right after. Delete this file to
+# get the login screen back.
+[Autologin]
+User=$USERNAME
+Session=
+EOF
+        fi
+        printf '[Last]\nSession=/usr/share/wayland-sessions/%s.desktop\nUser=%s\n' "$first" "$USERNAME" \
+            | install -Dm600 /dev/stdin "$MNT/var/lib/sddm/state.conf"
+        in_chroot "chown sddm:sddm /var/lib/sddm /var/lib/sddm/state.conf"
+    else
+        warn "Automatic login / login over SSH NOT set up: the lock screen (Quickshell) isn't installed, the PC would start unlocked."
+        AUTOLOGIN=no
+    fi
+fi
+# Wake-on-LAN on every wired card. A .link file replaces systemd's 99-default.link for the cards it
+# matches, so its naming settings are repeated here.
+if [[ $WOL == yes ]]; then
+    install -Dm644 /dev/stdin "$MNT/etc/systemd/network/50-wake-on-lan.link" <<'EOF'
+# Wake-on-LAN (magic packet) for wired network cards. Delete this file to turn it off.
+# Check: sudo ethtool CARD | grep Wake-on     (g = on; card names: ip link)
+[Match]
+Type=ether
+Kind=!*
+
+[Link]
+WakeOnLan=magic
+NamePolicy=keep kernel database onboard slot path
+AlternativeNamesPolicy=database onboard slot path mac
+MACAddressPolicy=persistent
+EOF
+fi
+
+hook="/home/$USERNAME/.local/share/chezmoi/system/etc/pacman.d/hooks/papirus-folders.hook"
+if [[ -f "$MNT$hook" ]]; then
+    install -Dm644 "$MNT$hook" "$MNT/etc/pacman.d/hooks/papirus-folders.hook"
+    in_chroot "papirus-folders -C paleorange --theme Papirus-Dark && papirus-folders -C paleorange --theme Papirus" >/dev/null 2>&1 || true
+fi
+
+as_user "xdg-user-dirs-update"
+as_user "mkdir -p ~/Pictures/Wallpapers && cat > ~/Pictures/Wallpapers/README.txt" <<'EOF'
+Put your wallpapers in this folder (~/Pictures/Wallpapers).
+
+Pick one with Mod+T (wallpaper picker), or Mod+Shift+T for a random one.
+The color scheme follows the wallpaper automatically (pywal). Until you add
+one, the desktop uses Gruvbox Dark colors. The startup wallpaper is already in
+this folder; pick any other one and the colors will follow it.
+EOF
+
+# Startup wallpaper: copy it into ~/Pictures/Wallpapers and pre-select it in skwd's state, so
+# skwd-walld restores it on the first login like any wallpaper picked with Mod+T.
+start_wp=$(ls "$SCRIPT_DIR"/wallpapers/* 2>/dev/null | head -1 || true)
+if [[ -n "$start_wp" ]]; then
+    wp_name=$(basename "$start_wp"); wp="/home/$USERNAME/Pictures/Wallpapers/$wp_name"
+    install -Dm644 "$start_wp" "$MNT$wp"
+    cache="$MNT/home/$USERNAME/.cache/skwd-wall-v2"; mkdir -p "$cache"
+    printf '{"any":{"path":"%s","type":"static","we_id":""},"landscape":null,"portrait":null}\n' "$wp" > "$cache/last-applied.json"
+    printf '{"mute":true,"path":"%s","thumb":"%s","type":"static","volume":20,"we_id":""}\n' "$wp" "$wp" > "$cache/last-wallpaper.json"
+    cfg="$MNT/home/$USERNAME/.config/skwd-wall-v2/config.json"
+    [[ -f "$cfg" ]] && python3 - "$cfg" "$wp_name" <<'PY'
+import json, sys
+p, name = sys.argv[1], sys.argv[2]
+c = json.load(open(p))
+c.setdefault("components", {}).setdefault("wallpaperSelector", {})["lastAppliedKey"] = "static:" + name
+json.dump(c, open(p, "w"), indent=4)
+PY
+    in_chroot "chown -R $USERNAME: /home/$USERNAME/Pictures /home/$USERNAME/.cache /home/$USERNAME/.config/skwd-wall-v2"
+fi
+
+if [[ $ENCRYPT == yes ]]; then
+    note="/home/$USERNAME/DISK-ENCRYPTION.txt"
+    if [[ $has_tpm == yes ]]; then
+        unlock_txt="automatic with the TPM; if the TPM refuses (BIOS update, Secure Boot change, other
+hardware) it asks for the disk password."
+    else
+        unlock_txt="the disk password at every boot (no TPM)."
+    fi
+    {
+        echo "This system's disk is encrypted (LUKS2): / on $P_ROOT, /home on $P_HOME."
+        echo
+        echo "Unlocking: $unlock_txt"
+        echo "/home opens by itself with a key file inside the encrypted / (/etc/cryptsetup-keys.d/home.key)."
+        echo
+        echo "RECOVERY KEY (opens / if the password is lost and the TPM refuses):"
+        echo "    ${recovery_key:-(not created)}"
+        echo
+        echo ">>> Store this key somewhere safe (password manager, paper), then delete this file. <<<"
+        echo "Without the password AND without the recovery key, the data is lost for good."
+        echo
+        echo "Re-enroll the TPM after it stopped working (asks for the disk password):"
+        echo "    sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 $P_ROOT"
+        echo "Change the disk password:   sudo cryptsetup luksChangeKey $P_ROOT"
+    } > "$MNT$note"
+    in_chroot "chown $USERNAME: $note && chmod 600 $note"
+fi
+
+# ---------------------------------------------------------------- done
+if (( ${#aur_failed[@]} )); then
+    warn "These AUR packages failed to build: ${aur_failed[*]}"
+    warn "After rebooting, retry with: yay -S ${aur_failed[*]}"
+fi
+# the install leaves a copy of every package in the cache (~3 GB; offline they are already on the stick)
+rm -rf "${MNT:?}"/var/cache/pacman/pkg/*
+info "Unmounting"
+# pacman-key leaves gpg-agent/keyboxd running inside the target, which can keep /mnt busy
+gpgconf --homedir "$MNT/etc/pacman.d/gnupg" --kill all 2>/dev/null || true
+cp "$LOG" "$MNT/var/log/arch-install.log"
+sync
+if ! umount -R "$MNT" 2>/dev/null; then
+    sleep 3
+    fuser -km "$MNT" 2>/dev/null || true
+    umount -R "$MNT" 2>/dev/null || { umount -R -l "$MNT"; warn "Lazy unmount of $MNT (something kept it busy); the install itself is complete."; }
+fi
+if [[ $ENCRYPT == yes ]]; then
+    cryptsetup close home 2>/dev/null || true; cryptsetup close root 2>/dev/null || true
+    printf '\n%s==> Disk encryption:%s recovery key (also in ~/DISK-ENCRYPTION.txt on the new system):\n\n    %s\n\n' \
+        "$c_warn" "$c_off" "${recovery_key:-(none created)}"
+    echo "    Write it down or put it in a password manager. It's the only way in if the password is lost."
+fi
+if has_app streaming; then
+    printf '\n%s==> Streaming:%s Sunshine starts with the desktop. Open https://localhost:47990, pick a\n' "$c_ok" "$c_off"
+    echo "    username + password, then pair Artemis / Moonlight (phone/TV/laptop) with the PIN it shows."
+    echo "    Moonlight is installed here too, to stream another PC to this one."
+fi
+if has_app remote; then
+    printf '\n%s==> Tailscale%s is installed but off until you sign in:  sudo tailscale up --operator=%s\n' "$c_ok" "$c_off" "$USERNAME"
+fi
+if [[ $SSH == yes ]]; then
+    printf '\n%s==> SSH%s logins are on:  ssh %s@ADDRESS   (off again: sudo systemctl disable --now sshd)\n' "$c_ok" "$c_off" "$USERNAME"
+fi
+if (( ${#fp[@]} )); then
+    printf '\n%s==> Fingerprint reader%s found. Add a finger after logging in:  fprintd-enroll   (unlocks the lock screen)\n' "$c_ok" "$c_off"
+fi
+if [[ $WOL == yes ]]; then
+    printf '\n%s==> Wake-on-LAN%s is on for wired network cards. Address (MAC) for wake apps:\n' "$c_ok" "$c_off"
+    if [[ -n $nics ]]; then sed 's/^/      /' <<<"$nics"; else echo "      (no wired card found)"; fi
+    echo "    If the PC doesn't wake: turn on Wake-on-LAN / \"Power On By PCI-E\" in its BIOS and turn ErP /"
+    echo "    Deep Sleep off. Moonlight learns the address when you pair, and then offers \"Wake PC\"."
+fi
+if [[ $AUTOLOGIN == ondemand ]]; then
+    printf '\n%s==> Login from another device%s, after a start of this PC:\n\n      ssh %s@ADDRESS sudo remote-login\n\n' "$c_ok" "$c_off" "$USERNAME"
+    echo "    It logs you in with the screen locked; then connect with Moonlight and type your password."
+    echo "    From outside your home network you also need Tailscale (or another VPN) on both devices."
+fi
+if [[ $AUTOLOGIN == yes ]]; then
+    printf '\n%s==> Automatic login%s is on: the PC starts to the lock screen with %s already logged in.\n' "$c_warn" "$c_off" "$USERNAME"
+    echo "    To turn it off: sudo rm /etc/sddm.conf.d/20-autologin.conf"
+fi
+dual_txt=""
+[[ $DESKTOPS == both ]] && dual_txt=$'\n  Pick niri or Umbriel at the bottom left of the login screen (it remembers the last one).'
+[[ $INSTALL_MODE == free ]] && dual_txt+=$'\n  Your other partitions were left as they were. At every start a menu lets you pick\n  Arch or the other system (Arch after 5 s). If the other system is missing\n  there, choose it in the PC\'s boot menu (often F12/F11/Esc at power-on).'
+virt=$(systemd-detect-virt 2>/dev/null || true)
+if [[ -n "$virt" && "$virt" != none ]]; then
+    cat <<EOF
+
+${c_ok}Done!${c_off} Arch + ${desk_txt} is installed on $DISK.${dual_txt}
+
+  This is a virtual machine: rebooting would start the installer ISO again.
+    1. Power off (below).
+    2. Remove the ISO from the VM's CD drive. In virt-manager: View > Details >
+       SATA CDROM > Disconnect (or put the disk first under Boot Options).
+    3. Start the VM and log in as $USERNAME.
+  Or skip all that: type q, then run  boot-installed  to start it right away.
+  Install log: /var/log/arch-install.log
+
+EOF
+    default=p
+else
+    cat <<EOF
+
+${c_ok}Done!${c_off} Arch + ${desk_txt} is installed on $DISK.${dual_txt}
+
+  Reboot and remove the USB stick when the screen goes dark; the new system starts
+  either way (this PC is set to boot it next). Log in as $USERNAME.
+  If the installer comes back up anyway: run  boot-installed , or pick the disk in
+  your PC's boot menu (usually F12 / F8 / Esc while it starts).
+  Install log: /var/log/arch-install.log
+
+EOF
+    default=r
+fi
+if [[ "${ASSUME_YES:-no}" != yes ]]; then
+    read -rp "Enter = $([[ $default == p ]] && echo 'power off' || echo 'reboot'), r = reboot, p = power off, q = stay here: " next </dev/tty || next=q
+    case "${next:-$default}" in
+        p|P) poweroff ;;
+        q|Q) ;;
+        *) reboot ;;
+    esac
+fi

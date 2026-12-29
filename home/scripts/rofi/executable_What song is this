@@ -1,0 +1,44 @@
+#!/bin/bash
+
+# --- Script requirements ---
+# songrec (in the desktop package list)
+
+# Close with ctrl+c to cleanup audio sinks. Otherwise run following command to clean orphans
+# pactl list short modules | grep songrec_mix | cut -f1 | xargs -r -n1 pactl unload-module
+
+# started without a terminal (rofi, a key): open one; in a terminal, run right here
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window" -s 520x320 -e shell "What Song is This" "$0" "$@"
+fi
+
+for c in songrec pactl; do
+    command -v $c >/dev/null || { echo "$c isn't installed (songrec, and pactl from pulseaudio-utils / libpulse)"; exit 1; }
+done
+
+echo "===== Finding Song ====="
+echo ""
+
+MIX_SINK="songrec_mix"
+
+# Clean up anything left behind by a previous run that didn't exit cleanly
+pactl list short modules | awk -v s="$MIX_SINK" '$0 ~ s {print $1}' | while read -r id; do
+    pactl unload-module "$id" 2>/dev/null
+done
+
+MIC_SOURCE="$(pactl get-default-source)"
+SPEAKER_MONITOR="$(pactl get-default-sink).monitor"
+
+NULL_MOD=$(pactl load-module module-null-sink sink_name="$MIX_SINK" \
+    sink_properties=device.description="SongRec_Mix")
+MIC_LOOP=$(pactl load-module module-loopback source="$MIC_SOURCE" sink="$MIX_SINK")
+SYS_LOOP=$(pactl load-module module-loopback source="$SPEAKER_MONITOR" sink="$MIX_SINK")
+
+cleanup() {
+    pactl unload-module "$SYS_LOOP" 2>/dev/null
+    pactl unload-module "$MIC_LOOP" 2>/dev/null
+    pactl unload-module "$NULL_MOD" 2>/dev/null
+}
+trap 'cleanup; exit' INT TERM HUP
+trap cleanup EXIT
+
+songrec listen --audio-device "${MIX_SINK}.monitor" 2>/dev/null

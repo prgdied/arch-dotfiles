@@ -1,0 +1,4 @@
+# Only with the niri session (installer: DESKTOPS=both or niri).
+niri
+xwayland-satellite
+xdg-desktop-portal-gnome

@@ -1,0 +1,75 @@
+{
+    "components": {
+        "wallpaperSelector": {
+            "displayMode": "sandy",
+            "enabled": true,
+            "sandyDuration": 800,
+            "sandySkew": 40,
+            "sandySliceWidth": 150,
+            "sandySwapStyle": "orbit",
+            "startPosition": "browsing"
+        }
+    },
+    "filterBar": {
+        "defaultFolder": "{{ .chezmoi.homeDir }}/Pictures/Wallpapers",
+        "offsetY": -20,
+        "sticky": true,
+        "last": {
+            "color": -1,
+            "favouritesOnly": false,
+            "folder": "{{ .chezmoi.homeDir }}/Pictures/Wallpapers",
+            "kind": "",
+            "orient": "",
+            "resolution": "",
+            "sort": "color"
+        }
+    },
+    "general": {
+        "filterBarAlwaysVisible": false,
+        "notifyOnWallpaperChange": false,
+        "randomIncludeFavourites": true,
+        "randomInterval": 10,
+        "randomRotate": false
+    },
+    "launch": {
+        "animation": "rise"
+    },
+    "niri": {
+        "backdrop": "",
+        "backdropFollowWallpaper": true,
+        "overviewBackdrop": false,
+        "backdropBlurStatic": false,
+        "backdropBlurVideo": false,
+        "backdropBlurWe": false
+    },
+    "paper": {
+        "awww": {
+            "transitionDurationMs": 900,
+            "transitionFps": 60,
+            "transitionType": "wipe"
+        },
+        "engine": "awww",
+        "wallpaperLayer": "background"
+    },
+    "postProcessing": [
+        {
+            "command": "bash {{ .chezmoi.homeDir }}/scripts/quickshell/select-wallpaper.sh apply-qs %path%",
+            "type": "all"
+        }
+    ],
+    "theme": {
+        "authority": "skwd",
+        "engine": "skwd-pywal",
+        "policy": "off"
+    },
+    "transition": {
+        "durationMs": 900,
+        "shader": "directional-wipe"
+    },
+    "tagging": {
+        "defaultSearchMode": "describe"
+    },
+    "pickOnlyMode": false,
+    "wallpaperMute": true,
+    "wallpaperVolume": 20
+}

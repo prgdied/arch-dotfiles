@@ -1,0 +1,3 @@
+# Fingerprint-only PAM stack for the quickshell lock screen (Lock.qml).
+# Self-contained on purpose: a custom confdir cannot "include" /etc/pam.d files.
+auth  required  pam_fprintd.so

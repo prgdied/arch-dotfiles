@@ -1,0 +1,10 @@
+// Rendered by pywal into ~/.cache/wal/niri-colors.kdl; included by niri's config.kdl.
+// Change color3 to color1-color6 to taste.
+layout {{
+    focus-ring {{
+        active-color "{color3}"
+    }}
+    insert-hint {{
+        color "#{color3.strip}80"
+    }}
+}}

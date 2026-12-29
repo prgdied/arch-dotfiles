@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Measure the real internet speed (delay, download, upload) against Cloudflare's speed test servers.
+#   "Speed Test"        about 20 seconds; uses up to 8 s of full-speed traffic each way
+# Goes the way your traffic goes now: with a VPN or exit node on, that is what gets measured. Needs curl.
+
+# started without a terminal (rofi, a key): open one; in a terminal, run right here
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window" -s 560x300 -e key "Speed Test" "$0" "$@"
+fi
+export LC_ALL=C
+URL=https://speed.cloudflare.com SECS=8 STREAMS=6
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+# one stream: request after request until the time is up; prints "bytes http-code" per request
+down() { local end=$((SECONDS + SECS)) c
+    while (( SECONDS < end )); do
+        c=$(curl -s -o /dev/null --max-time $((end - SECONDS)) -w '%{size_download} %{http_code}' "$URL/__down?bytes=50000000"); echo "$c"
+        [[ $c == *" 200" ]] || break
+    done; }
+up() { local end=$((SECONDS + SECS)) c
+    while (( SECONDS < end )); do
+        c=$(head -c 25000000 /dev/zero | curl -s -o /dev/null --max-time $((end - SECONDS)) -X POST -T - -w '%{size_upload} %{http_code}' "$URL/__up"); echo "$c"
+        [[ $c == *" 200" ]] || break
+    done; }
+measure() {   # measure down|up LABEL
+    local i t0 t1; printf '  %-10s measuring...' "$2"; rm -f "$tmp"/s*
+    t0=$(date +%s%N)
+    for ((i = 0; i < STREAMS; i++)); do "$1" > "$tmp/s$i" 2>/dev/null & done; wait
+    t1=$(date +%s%N)
+    awk -v ns=$((t1 - t0)) -v l="$2" '{b += $1; if ($2 == 429 || $2 == 403) no = 1}
+        END { if (b < 100000) { printf "\r  %-10s %s\n", l, no ? "refused (too many tests in a row, try later)" : "failed"; exit 1 }
+              m = b * 8000 / ns; printf "\r  %-10s \033[1m%.*f Mbit/s\033[0m  (%.1f MB/s)\033[K\n", l, m < 10, m, m / 8 }' "$tmp"/s*
+}
+
+printf '\n  \e[1mSpeed test\e[0m (Cloudflare)\n\n'
+curl -s -o /dev/null --max-time 6 "$URL/__down?bytes=0" || { echo "  No connection to the test server."; exit 1; }
+# delay: time to connect, best of 5 (name lookup not counted)
+for _ in 1 2 3 4 5; do curl -s -o /dev/null --max-time 5 -w '%{time_namelookup} %{time_connect}\n' "$URL/__down?bytes=0"; done |
+    awk '$2 > 0 {d = ($2 - $1) * 1000; if (!n++ || d < m) m = d} END {printf "  %-10s \033[1m%.0f ms\033[0m\n", "Delay", m}'
+measure down Download; a=$?
+measure up Upload; b=$?
+echo; exit $((a | b))

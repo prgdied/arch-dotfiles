@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Phone Mirror: show and control an Android phone on this computer (scrcpy over wireless adb),
+# without typing IP addresses or ports.
+#
+# ── FIRST-TIME SETUP ─────────────────────────────────────────────────────────────────────────
+#   Needs: android-tools (adb) and scrcpy (both in the ISO's app list). Android 11 or newer.
+#   1. Phone: Settings → About phone → tap "Build number" 7 times (turns on Developer options).
+#   2. Phone: Settings → Developer options (on Samsung: Settings → Developer options at the bottom)
+#      → turn on "Wireless debugging". Phone and computer must be on the same Wi-Fi.
+#   3. Run Phone Mirror. The first time, a window asks for a pairing code: on the phone tap
+#      Wireless debugging → "Pair device with pairing code" and type the 6-digit code it shows
+#      (the window finds the popup's IP:port by itself; if not, it asks - a bare port is fine).
+#      Pairing is remembered; after that, running it just connects and opens the mirror.
+#   If the phone shows "Allow debugging from this computer?", tick "Always allow" and tap Allow.
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+#
+# How it finds the phone:
+#   1. already connected (any network device in `adb devices`, TVs skipped)
+#   2. fixed port 5555: last home-network IP, then Tailscale (works away from home; see FIXED PORT)
+#   3. Wireless debugging on the same network: the phone announces its current ip:port over mDNS
+#      (the port changes every time Wireless debugging is turned on, so it's never hardcoded)
+#   4. otherwise: opens the pairing window, then retries
+#
+# FIXED PORT: after connecting, the script also runs `adb tcpip 5555` once, so the phone keeps
+# listening on 5555 until it reboots → step 2 works, also over Tailscale, even when mDNS can't
+# reach it (other networks, Wireless debugging switched off by Android). Still needs this
+# computer's adb key to be authorized on the phone. Set FIXED_PORT=0 in the config to skip.
+#
+# Optional config ~/.config/phone-mirror/config (shell syntax):
+#   TS_HOST=<phone's Tailscale name or IP>   FIXED_PORT=1|0   SCRCPY_ARGS="--turn-screen-off ..."
+
+CONF=~/.config/phone-mirror/config
+TS_HOST=""
+FIXED_PORT=1
+SCRCPY_ARGS=""
+[[ -f $CONF ]] && source "$CONF"
+
+# One notification that updates in place (status), plus urgent ones for problems
+NID=""
+note() {   # note "message" [urgency]
+    local args=(-a "Phone Mirror" -i phone -p -u "${2:-normal}")
+    [[ -n $NID ]] && args+=(-r "$NID")
+    [[ -t 1 ]] && echo "$1"
+    NID=$(notify-send "${args[@]}" "Phone Mirror" "$1" 2>/dev/null) || NID=""
+}
+fail() { note "$1" critical; exit 1; }
+
+for c in adb scrcpy; do
+    command -v $c >/dev/null || fail "$c isn't installed. Install adb (package android-tools, or adb on Debian/Ubuntu) and scrcpy."
+done
+command -v timeout >/dev/null || timeout() { shift; "$@"; }   # macOS has none
+
+CACHE=~/.cache/phone-mirror-last-ip
+
+# first online network adb device that isn't a TV (ip:port or mDNS name)
+connected() {
+    local d
+    for d in $(adb devices | awk 'NR>1 && $2=="device" && ($1 ~ /:/ || $1 ~ /_adb-tls-connect/) {print $1}'); do
+        [[ $(adb -s "$d" shell getprop ro.build.characteristics 2>/dev/null) == *tv* ]] && continue
+        echo "$d"; return
+    done
+}
+
+ts_ip() {
+    [[ -z $TS_HOST ]] && return
+    if [[ $TS_HOST =~ ^[0-9.]+$ ]]; then echo "$TS_HOST"; else tailscale ip -4 "$TS_HOST" 2>/dev/null | head -1; fi
+}
+
+find_phone() {
+    local s addr ip
+    # forget dead entries (old Wireless debugging ports)
+    adb devices | awk '$2=="offline" {print $1}' | xargs -r -n1 adb disconnect >/dev/null 2>&1
+    s=$(connected); [[ -n $s ]] && { echo "$s"; return; }
+
+    # 2. fixed port 5555 (cheap, and doesn't restart adbd): last home-network IP, then Tailscale
+    for ip in $(cat "$CACHE" 2>/dev/null) $(ts_ip); do
+        timeout 5 adb connect "$ip:5555" >/dev/null 2>&1
+        sleep 1
+        s=$(connected); [[ -n $s ]] && { echo "$s"; return; }
+    done
+
+    # 3. mDNS (same LAN): connect to whatever the phone announces right now
+    adb mdns check >/dev/null 2>&1
+    for _ in 1 2 3; do
+        addr=$(adb mdns services 2>/dev/null | awk '$2 ~ /_adb-tls-connect/ {print $3; exit}')
+        [[ -n $addr ]] && break
+        sleep 1
+    done
+    if [[ -n $addr ]]; then
+        adb connect "$addr" >/dev/null 2>&1
+        sleep 1
+        s=$(connected); [[ -n $s ]] && { echo "$s"; return; }
+    fi
+}
+
+pair_window() {
+    # The phone announces its pairing popup (IP + port) over mDNS while the popup is open, so
+    # usually only the 6-digit code needs typing. Falls back to asking, and accepts a bare port.
+    # In a terminal it asks right there, else in its own window.
+    local run=()
+    [[ -t 0 && -t 1 ]] || run=("$(dirname "$(realpath "$0")")/lib/open-window" -s 680x340 "Phone Mirror - pair")
+    ${run[@]+"${run[@]}"} bash -c '
+        lastip=$(cat ~/.cache/phone-mirror-last-ip 2>/dev/null)
+        echo "On the phone: Developer options → Wireless debugging → Pair device with pairing code"
+        echo "(keep that popup open until this says Paired)"
+        echo
+        for try in 1 2 3; do
+            hp=""
+            for _ in $(seq 1 8); do
+                hp=$(adb mdns services 2>/dev/null | awk "\$2 ~ /_adb-tls-pairing/ {print \$3; exit}")
+                [[ -n $hp ]] && break; sleep 1
+            done
+            if [[ -n $hp ]]; then
+                echo "Found the pairing popup at $hp"
+            else
+                read -rp "IP:port from the popup (or just the port): " hp
+                hp=${hp// /}
+                [[ $hp =~ ^[0-9]+$ ]] && { [[ -n $lastip ]] && hp="$lastip:$hp" || { read -rp "Phone IP (shown above the port in the popup): " ip; hp="$ip:$hp"; }; }
+            fi
+            read -rp "6-digit code: " code
+            out=$(adb pair "$hp" "${code// /}" 2>&1); echo "$out"
+            if [[ $out == *Successfully* ]]; then echo; echo "Paired. Mirroring starts in a moment."; sleep 2; exit 0; fi
+            echo; echo "That did not work (try $try/3). The code changes each time the popup opens: check it and try again."; echo
+        done
+        read -rp "Pairing failed. Enter to close." _'
+}
+
+note "Looking for your phone…"
+serial=$(find_phone)
+if [[ -z $serial ]]; then
+    # seen but not allowed yet: the phone is showing "Allow debugging?"
+    if adb devices | awk 'NR>1 && $2=="unauthorized"' | grep -q .; then
+        note "Check your phone: tap Allow on \"Allow debugging from this computer?\" (tick Always allow)." critical
+        for _ in $(seq 1 30); do sleep 1; serial=$(connected); [[ -n $serial ]] && break; done
+    fi
+fi
+if [[ -z $serial ]]; then
+    note "No phone found. On the phone: Developer options → turn on Wireless debugging (same Wi-Fi as this computer). First time? Pair it in the window that opens now." critical
+    pair_window
+    note "Looking for your phone…"
+    sleep 2
+    serial=$(find_phone)
+fi
+[[ -z $serial ]] && fail "Still no phone. Is Wireless debugging on, and is the phone on this Wi-Fi (or Tailscale)? Developer options: Settings → About phone → tap Build number 7 times."
+
+# remember the phone's Wi-Fi IP for step 3
+wlan=$(adb -s "$serial" shell ip -4 -o addr show wlan0 2>/dev/null | awk '{sub(/\/.*/,"",$4); print $4}')
+[[ -n $wlan ]] && { mkdir -p "${CACHE%/*}"; echo "$wlan" > "$CACHE"; }
+
+# Keep port 5555 open until the phone reboots (only when connected some other way, so it isn't
+# redone every time). adbd restarts on 5555 → reconnect there so the mirror doesn't break.
+if [[ $FIXED_PORT == 1 && $serial != *:5555 ]]; then
+    adb -s "$serial" tcpip 5555 >/dev/null 2>&1 && sleep 2
+    serial=""
+    for ip in $wlan $(ts_ip); do
+        timeout 5 adb connect "$ip:5555" >/dev/null 2>&1 && sleep 1
+        serial=$(adb devices | awk -v t="$ip:5555" '$1==t && $2=="device" {print $1}')
+        [[ -n $serial ]] && break
+    done
+    [[ -z $serial ]] && serial=$(find_phone)
+    [[ -z $serial ]] && fail "Lost the phone after switching it to port 5555. Run Phone Mirror again."
+fi
+
+model=$(adb -s "$serial" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
+note "Connected to ${model:-your phone}. Opening the mirror…"
+
+# shellcheck disable=SC2086
+if scrcpy -s "$serial" $SCRCPY_ARGS; then
+    note "Mirror closed."
+else
+    fail "The mirror stopped with an error (phone locked, disconnected, or Wi-Fi dropped?). Run Phone Mirror again."
+fi

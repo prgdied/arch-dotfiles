@@ -1,0 +1,2 @@
+# Only with the Umbriel session (installer: DESKTOPS=both or umbriel). Brings its own portal.
+umbriel

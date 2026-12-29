@@ -1,0 +1,9 @@
+[General]
+ISOPaths = 2
+ISOPath0 = {{ .chezmoi.homeDir }}/Games/roms/gc
+ISOPath1 = {{ .chezmoi.homeDir }}/Games/roms/wii
+RecursiveISOPaths = True
+
+[Core]
+# Vulkan, so Lossless Scaling frame generation (lsfg-vk, Vulkan-only) can work; see ~/Games/README.md
+GFXBackend = Vulkan

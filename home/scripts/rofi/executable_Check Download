@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Look over a downloaded file, script or folder before running it. Everything stays on this computer.
+
+  "Check Download" [FILE or FOLDER...]      no argument: pick a file
+
+Nothing is run or unpacked onto the disk. It looks for:
+  - names that pretend to be something else (invoice.pdf.exe, hidden right-to-left characters, a "picture"
+    that is really a program)
+  - what a script does: downloads that are run directly, hidden (encoded) code, passwords/SSH keys/browser
+    data, start at login, sudo, deleting folders, sending data out. Each hit shows its line.
+  - the same inside zip / tar / 7z / PKGBUILD / .deb and similar archives (names + scripts in them)
+  - known malware, if ClamAV is installed (sudo pacman -S clamav && sudo freshclam)
+"Nothing found" is not a guarantee: a compiled program can only be compared with known malware.
+"""
+import os, re, shutil, subprocess, sys, unicodedata
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+if not os.environ.get("IN_WINDOW") and not (sys.stdin.isatty() and sys.stdout.isatty()):
+    args = sys.argv[1:]
+    if not args:
+        r = subprocess.run(["zenity", "--file-selection", "--title=Check which file?", f"--filename={Path.home()}/Downloads/"],
+                           capture_output=True, text=True)
+        args = [r.stdout.strip()] if r.returncode == 0 else sys.exit()
+    os.execv(HERE / "lib/open-window", ["open-window", "-s", "900x600", "-e", "key", "Check Download", __file__, *args])
+
+RED, YEL, GRN, DIM, BOLD, OFF = "\033[31m", "\033[33m", "\033[32m", "\033[2m", "\033[1m", "\033[0m"
+MAX_TEXT, MAX_MEMBERS = 3_000_000, 5000
+DOC = r"pdf|docx?|xlsx?|pptx?|jpe?g|png|gif|webp|mp[34]|mkv|txt|zip|epub"
+RUNS = r"exe|scr|com|bat|cmd|ps1|vbs|js|jse|hta|msi|lnk|sh|run|desktop|appimage|jar|iso"
+SCRIPT_EXT = {".sh", ".bash", ".zsh", ".fish", ".py", ".pl", ".rb", ".js", ".ps1", ".bat", ".cmd", ".vbs", ".lua", ".desktop",
+              ".service", ".install", ".hook", ".user.js"}
+ARCHIVE = re.compile(r"\.(zip|jar|apk|7z|rar|tar|tgz|deb|rpm|cbz|xpi|crx|t?(gz|xz|bz2|zst))$", re.I)
+
+RULES = [  # (level, what it means, pattern)      level 2 = red, 1 = worth a look
+    (2, "downloads something and runs it at once", r"(curl|wget|iwr|Invoke-WebRequest)\b[^\n|;]*\|\s*(sudo\s+)?(ba|z|da|fi)?sh\b|(ba|z)?sh\s+(-c\s+[\"']?\$\(|<\()\s*(curl|wget)|(curl|wget)[^\n|]*\|\s*(sudo\s+)?(python[\d.]*|perl|node)\s*(-\s*)?($|[;&|)])|IEX\s*\(|DownloadString\("),
+    (2, "runs hidden (encoded) code", r"base64\s+(-d|--decode|-D)[^\n]*\|\s*(sudo\s+)?(ba|z)?sh|(exec|eval)\s*\(\s*(__import__\([^)]*\)\.)?\w*\.?(b64decode|decompress|fromhex|unhexlify|atob)|eval\s*\(\s*atob|eval\s+[\"']?\$\([^)]*(base64|xxd|openssl)|-e(nc|ncodedcommand)\s+[A-Za-z0-9+/=]{40}"),
+    (2, "opens a remote shell", r"(>&|<>|exec\s+\d+)[^\n]*/dev/tcp/|/dev/tcp/[^\n]*(0>&1|<&)|\bnc(at)?\s[^\n]*\s-[a-z]*e\b|\bsocket\b[^\n]*\n(.*\n){0,8}.*(dup2|pty\.spawn)|mkfifo[^\n]*\n?[^\n]*\bnc\b"),
+    (2, "reads saved passwords, keys or wallets", r"\.ssh/(id_|\*)|logins\.json|key4\.db|Login Data|cookies\.sqlite|\.gnupg/|/etc/shadow|wallet\.dat|\.electrum|\.aws/credentials|discord[^\n]{0,40}leveldb"),
+    (2, "erases a disk, the system or your home folder", r"\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+(--no-preserve-root\s+)?[\"']?(/|~/?|\$\{?HOME\}?/?)[\"']?(\s|$|\*)|\bdd\b[^\n]*of=/dev/(sd|nvme|vd|disk)|mkfs\.\w+\s+/dev|:\(\)\s*\{\s*:\|:&\s*\};:"),
+    (2, "changes what every program loads, or switches protection off", r"/etc/ld\.so\.preload|setenforce\s+0|Set-MpPreference|chattr\s+\+i|\bHISTFILE=/dev/null|unset\s+HISTFILE|history\s+-c\b"),
+    (2, "digs for cryptocurrency", r"\bxmrig\b|stratum\+(tcp|ssl)://|\bminerd\b"),
+    (1, "sends data to a website or chat", r"curl\s[^\n]*(-d|--data\S*|-F|-T|--upload-file)\s|requests\.post\(|discord(app)?\.com/api/webhooks|api\.telegram\.org/bot|pastebin\.com|transfer\.sh|ngrok"),
+    (1, "arranges to start by itself", r"crontab\s+-|/etc/cron|systemctl\s+(--user\s+)?enable|\.config/autostart|>>\s*[\"']?(~|\$HOME)/\.(bashrc|zshrc|profile|bash_profile|zprofile)|CurrentVersion\\+Run"),
+    (1, "asks for administrator rights", r"(^|[;&|(\s])(sudo|pkexec|doas)\s+\S"),
+    (1, "makes a file runnable by everyone or as root", r"chmod\s+(-R\s+)?(0?777|[ugo]*\+s|[24]7[0-7]{2})"),
+    (1, "downloads from a plain address or number (no name, no encryption)", r"(curl|wget)[^\n]*https?://\d{1,3}(\.\d{1,3}){3}|(curl|wget)[^\n]*\shttp://|(curl|wget)\s[^\n]*(-k\b|--insecure|--no-check-certificate)"),
+    (1, "installs extra packages from outside the system's package manager", r"\b(npm|npx|bun|pnpm|yarn)\s+(i|install|add|dlx)\b|\bpipx?\s+install\b|\bgem\s+install\b"),
+]
+RULES = [(lvl, why, re.compile(p, re.I | re.M)) for lvl, why, p in RULES]
+worst = 0
+seen = 0
+
+
+def clean(s):  # control characters in names/lines could redraw the terminal
+    return "".join(c if c.isprintable() else "·" for c in s)
+
+
+def hit(level, where, why, detail=""):
+    global worst
+    worst = max(worst, level)
+    print(f"  {RED + '!!' if level == 2 else YEL + ' ?'}{OFF} {why}  {DIM}{clean(where)}{OFF}")
+    if detail:
+        print(f"       {clean(detail.strip())[:150]}")
+
+
+def check_name(name, head=b"", where=""):
+    base = os.path.basename(name.rstrip("/"))
+    if any(unicodedata.bidirectional(c) in ("RLO", "LRO", "RLE", "LRE", "RLI", "LRI", "FSI") for c in base):
+        hit(2, where or name, "the name contains hidden characters that turn text around (fake ending)")
+    if re.search(rf"\.({DOC})\s*\.({RUNS})$", base, re.I) or re.search(rf"\s{{4,}}\.({RUNS})$", base, re.I):
+        hit(2, where or name, "the name pretends to be a document but is a program")
+    prog = "Windows program" if head[:2] == b"MZ" else "Linux program" if head[:4] == b"\x7fELF" else "script" if head[:2] == b"#!" else ""
+    if prog and re.search(rf"\.({DOC})$", base, re.I) and not base.lower().endswith(".txt"):
+        hit(2, where or name, f"looks like a document by its name, but it is a {prog}")
+
+
+def check_text(data, where):
+    text = data[:MAX_TEXT].decode("utf-8", "replace")
+    for level, why, rx in RULES:
+        ms = [m for m in rx.finditer(text)
+              if not text[text.rfind("\n", 0, m.end() - 1) + 1:m.end()].lstrip().startswith(("#", "//", "REM "))]
+        if ms:
+            n = text.count("\n", 0, ms[0].start() + len(ms[0].group()) - len(ms[0].group().lstrip())) + 1
+            hit(level, f"{where}, line {n}" + (f" and {len(ms) - 1} more" if len(ms) > 1 else ""), why, text.splitlines()[n - 1])
+    long = max(text.splitlines(), key=len, default="")
+    if len(long) > 5000 and re.search(r"[A-Za-z0-9+/=]{2000}|(\\x[0-9a-f]{2}){500}", long):
+        hit(1, where, "contains a very long block of encoded data")
+
+
+def is_script(name, head):
+    n = os.path.basename(name)
+    return head[:2] == b"#!" or Path(n).suffix.lower() in SCRIPT_EXT or n in ("PKGBUILD", "Makefile", "package.json", "setup.py")
+
+
+def check_archive(path):
+    r = subprocess.run(["bsdtar", "-tf", str(path)], capture_output=True, timeout=120)
+    names = r.stdout.decode("utf-8", "replace").splitlines()
+    if r.returncode and not names:
+        hit(1, path.name, "couldn't look inside (damaged, or protected with a password)")
+        return
+    print(f"     {DIM}{len(names)} files inside{OFF}")
+    if len(names) > MAX_MEMBERS:
+        print(f"     {DIM}only the first {MAX_MEMBERS} are checked{OFF}")
+    scripts = 0
+    for n in names[:MAX_MEMBERS]:
+        if n.startswith("/") or ".." in n.split("/"):
+            hit(2, f"{path.name} > {n}", "would unpack outside its own folder")
+        check_name(n, where=f"{path.name} > {n}")
+        if is_script(n, b"") and scripts < 300:
+            scripts += 1
+            pat = re.sub(r"([\\*?\[\]])", r"\\\1", n)
+            p = subprocess.run(["bsdtar", "-xOf", str(path), "--", pat], capture_output=True, timeout=60)
+            check_text(p.stdout, f"{path.name} > {n}")
+
+
+def check(path):
+    global seen
+    seen += 1
+    if path.is_symlink() or not path.is_file():
+        return
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    check_name(path.name, head)
+    if is_script(path.name, head) or (b"\0" not in head and path.suffix.lower() in ("", ".txt", ".conf") and head):
+        check_text(path.read_bytes()[:MAX_TEXT], path.name)
+    elif ARCHIVE.search(path.name) or head[:4] == b"PK\x03\x04" and path.suffix.lower() not in (".docx", ".xlsx", ".pptx", ".epub", ".odt"):
+        check_archive(path)
+    elif head[:4] == b"\x7fELF" or head[:2] == b"MZ":
+        print(f"   {DIM}{clean(path.name)}: a compiled program; only a malware scanner can judge what is inside{OFF}")
+
+
+def main(args):
+    if not args:
+        sys.exit(__doc__)
+    for a in args:
+        p = Path(a).expanduser()
+        if not p.exists():
+            print(f"{RED}not found:{OFF} {a}"); continue
+        print(f"\n{BOLD}{clean(p.name)}{OFF}")
+        for f in (sorted(x for x in p.rglob("*") if ".git" not in x.parts) if p.is_dir() else [p]):
+            try:
+                check(f)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                hit(1, str(f), f"couldn't be checked: {e.__class__.__name__}")
+        try:
+            src = subprocess.run(["getfattr", "--only-values", "-n", "user.xdg.origin.url", str(p)], capture_output=True, text=True).stdout
+            if src:
+                print(f"   {DIM}downloaded from {clean(src)[:120]}{OFF}")
+        except OSError:
+            pass
+    av = shutil.which("clamscan")
+    if av:
+        print(f"\n{DIM}Comparing with known malware (ClamAV)…{OFF}")
+        r = subprocess.run([av, "-r", "-i", "--no-summary", "--", *args], capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            if line.endswith("FOUND"):
+                hit(2, line.rsplit(":", 1)[0], "known malware", line.rsplit(":", 1)[1])
+        if r.returncode == 2:
+            print(f"  {YEL}ClamAV couldn't run properly:{OFF} {(r.stderr.strip().splitlines() or ['run sudo freshclam'])[0][:140]}")
+    print()
+    if worst == 2:
+        print(f"{RED}{BOLD}Don't run this{OFF} until you know why the lines marked !! are there.")
+    elif worst == 1:
+        print(f"{YEL}{BOLD}Worth a look:{OFF} normal for many installers, but check that the lines above fit what it should do.")
+    else:
+        print(f"{GRN}{BOLD}Nothing suspicious found{OFF} in {seen} file(s). That isn't a guarantee.")
+    if not av:
+        print(f"{DIM}Not compared with known malware: ClamAV isn't installed (sudo pacman -S clamav, then sudo freshclam).{OFF}")
+    return worst
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

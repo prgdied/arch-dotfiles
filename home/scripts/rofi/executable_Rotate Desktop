@@ -1,0 +1,6 @@
+#!/bin/sh
+# Turn the streaming screen (the HDMI dummy plug Sunshine streams) upright for a phone held in
+# portrait, or back to landscape: run it, then quit the Artemis/Moonlight session and reconnect.
+# Size = the phone's own shape (from its last connect); text size = OUTPUT_SCALE_PORTRAIT in
+# touch-mode.sh options -> v. Arguments: portrait | landscape (default: the other way).
+exec "$HOME/scripts/sunshine-prep.sh" rotate "$@"

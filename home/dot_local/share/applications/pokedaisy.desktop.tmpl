@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pokedaisy
+GenericName=GB / GBA / DS Emulator
+Comment=Pokemon companion and emulator (ROMs and saves in ~/Games)
+Exec={{ .chezmoi.homeDir }}/.local/bin/pokedaisy %f
+Icon={{ .chezmoi.homeDir }}/.local/share/pokedaisy/app/icon.png
+Categories=Game;Emulator;
+MimeType=application/x-gameboy-rom;application/x-gameboy-color-rom;application/x-gba-rom;application/x-nintendo-ds-rom;
+Terminal=false

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Pokedaisy with everything in ~/Games: ROMs from ~/Games/roms/{gba,gb,gbc,nds},
+# saves in ~/Games/saves/pokedaisy, states in ~/Games/states/pokedaisy
+# (data folder ~/.local/share/pokedaisy/data links there).
+APP="$HOME/.local/share/pokedaisy/app"
+DATA="$HOME/.local/share/pokedaisy/data"
+G="$HOME/Games"
+if [ ! -x "$APP/pokedaisy-linux" ]; then
+    notify-send "Pokedaisy isn't installed" "Run ~/scripts/games/install-pokedaisy.sh" 2>/dev/null
+    echo "Pokedaisy isn't installed: run ~/scripts/games/install-pokedaisy.sh"; exit 1
+fi
+mkdir -p "$G/saves/pokedaisy" "$G/states/pokedaisy" "$DATA"
+[ -e "$DATA/saves" ]  || ln -s "$G/saves/pokedaisy"  "$DATA/saves"
+[ -e "$DATA/states" ] || ln -s "$G/states/pokedaisy" "$DATA/states"
+export POCKET_ROM_DIRS="$G/roms/gba:$G/roms/gb:$G/roms/gbc:$G/roms/nds"
+export POCKET_CORE_DIR="$APP"
+exec "$APP/pokedaisy-linux" --data "$DATA" "$@"

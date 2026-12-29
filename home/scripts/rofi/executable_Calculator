@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""Calculator — rofi script: opens a small floating terminal you type sums into.
+
+Usage:
+  from rofi Scripts       opens in a small floating window (q or Ctrl+D closes)
+  Calculator              in any terminal: runs right there
+  Calculator '2^10+4'     evaluate once
+  echo '3*4' | Calculator read from stdin
+
+Continuing: a line starting with an operator uses the last answer.
+  (20x5)/4  -> 25     then  +20 -> 45     then  x2 -> 90
+
+Percentages:
+  100 x 10%  -> 10        200 + 10%  -> 220       200 - 15% -> 170
+  15% of 80  -> 12        +10% on its own adds 10% to the last answer
+  (a % between two numbers, like 10 % 3, is still modulo)
+
+Units (to / in / into / as):
+  10 lbs to kg            what is 10 pounds in kilograms
+  72f in c                how many cups in a gallon
+  in oz / to ft           convert the last answer to another unit
+  length, mass, volume, temperature, time, speed, area, data, energy,
+  pressure, power
+
+Also: x for multiply, ^ for power, sqrt sin cos tan log ln exp abs round
+floor ceil factorial gcd lcm deg rad min max hypot, pi e tau, 0xff/0b101,
+1_000, and `name = expr` to store a variable.
+clear (or reset) forgets the last answer and variables and wipes the window.
+Uses an AST walker, not eval(), so arbitrary code can't run.
+Only needs Python 3, so it also runs on macOS and Windows (python Calculator).
+"""
+import ast
+import math
+import operator
+import os
+import re
+import sys
+
+OPS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod, ast.Pow: operator.pow,
+    ast.USub: operator.neg, ast.UAdd: operator.pos,
+}
+
+def factorial(n):
+    # math.factorial(10**6) works for seconds and then can't be printed: refuse what's too big to use
+    if n > 1000:
+        raise ValueError("number too large for factorial (max 1000)")
+    return math.factorial(n)
+
+
+FUNCS = {
+    "sqrt": math.sqrt, "cbrt": lambda x: math.copysign(abs(x) ** (1 / 3), x),
+    "sin": math.sin, "cos": math.cos, "tan": math.tan,
+    "asin": math.asin, "acos": math.acos, "atan": math.atan, "atan2": math.atan2,
+    "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh,
+    "log": math.log, "ln": math.log, "log2": math.log2, "log10": math.log10,
+    "exp": math.exp, "abs": abs, "round": round, "floor": math.floor,
+    "ceil": math.ceil, "factorial": factorial, "gcd": math.gcd,
+    "lcm": math.lcm, "deg": math.degrees, "rad": math.radians,
+    "min": min, "max": max, "hypot": math.hypot,
+}
+
+CONSTS = {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf}
+
+PCT = "__pct__"  # internal marker: "10%" becomes "10*__pct__"
+
+# ── units ─────────────────────────────────────────────────────────────────────
+# (dimension, factor to the base unit, display name, aliases). Temperature has no
+# factor; it's converted through kelvin in convert().
+UNIT_TABLE = [
+    # length (metre)
+    ("length", 1, "m", "m meter meters metre metres"),
+    ("length", 1e3, "km", "km kilometer kilometers kilometre kilometres"),
+    ("length", 1e-2, "cm", "cm centimeter centimeters centimetre centimetres"),
+    ("length", 1e-3, "mm", "mm millimeter millimeters millimetre millimetres"),
+    ("length", 1e-6, "µm", "um µm micron microns micrometer micrometers"),
+    ("length", 1e-9, "nm", "nm nanometer nanometers"),
+    ("length", 0.0254, "in", 'in inch inches "'),
+    ("length", 0.3048, "ft", "ft foot feet '"),
+    ("length", 0.9144, "yd", "yd yard yards"),
+    ("length", 1609.344, "mi", "mi mile miles"),
+    ("length", 1852, "nmi", "nmi nautical_mile nautical_miles"),
+    # mass (kilogram)
+    ("mass", 1, "kg", "kg kgs kilo kilos kilogram kilograms"),
+    ("mass", 1e-3, "g", "g gram grams gramme grammes"),
+    ("mass", 1e-6, "mg", "mg milligram milligrams"),
+    ("mass", 1e-9, "µg", "ug µg mcg microgram micrograms"),
+    ("mass", 1e3, "t", "t tonne tonnes metric_ton metric_tons"),
+    ("mass", 0.45359237, "lb", "lb lbs pound pounds"),
+    ("mass", 0.028349523125, "oz", "oz ounce ounces"),
+    ("mass", 6.35029318, "st", "st stone stones"),
+    ("mass", 907.18474, "ton", "ton tons short_ton short_tons"),
+    # volume (litre)
+    ("volume", 1, "L", "l liter liters litre litres"),
+    ("volume", 1e-3, "mL", "ml milliliter milliliters millilitre millilitres cc cm3 cm³"),
+    ("volume", 1e-2, "cL", "cl centiliter centiliters"),
+    ("volume", 1e-1, "dL", "dl deciliter deciliters"),
+    ("volume", 1e3, "m³", "m3 m³ cubic_meter cubic_meters cubic_metre cubic_metres"),
+    ("volume", 3.785411784, "gal", "gal gals gallon gallons"),
+    ("volume", 4.54609, "imp_gal", "imperial_gallon imperial_gallons imp_gal"),
+    ("volume", 0.946352946, "qt", "qt quart quarts"),
+    ("volume", 0.473176473, "pt", "pt pint pints"),
+    ("volume", 0.2365882365, "cups", "cup cups"),
+    ("volume", 0.0295735295625, "fl oz", "fl_oz floz fluid_ounce fluid_ounces oz ounce ounces"),
+    ("volume", 0.01478676478125, "tbsp", "tbsp tbs tablespoon tablespoons"),
+    ("volume", 0.00492892159375, "tsp", "tsp teaspoon teaspoons"),
+    ("volume", 0.016387064, "in³", "in3 in³ cubic_inch cubic_inches"),
+    ("volume", 28.316846592, "ft³", "ft3 ft³ cubic_foot cubic_feet"),
+    # temperature
+    ("temp", None, "°C", "c °c celsius centigrade degc deg_c degree_c degrees_c degrees_celsius degree_celsius"),
+    ("temp", None, "°F", "f °f fahrenheit degf deg_f degree_f degrees_f degrees_fahrenheit degree_fahrenheit"),
+    ("temp", None, "K", "k kelvin kelvins"),
+    # time (second)
+    ("time", 1, "s", "s sec secs second seconds"),
+    ("time", 1e-3, "ms", "ms millisecond milliseconds"),
+    ("time", 60, "min", "min mins minute minutes"),
+    ("time", 3600, "h", "h hr hrs hour hours"),
+    ("time", 86400, "days", "d day days"),
+    ("time", 604800, "weeks", "wk wks week weeks"),
+    ("time", 2629800, "months", "mo month months"),
+    ("time", 31557600, "years", "y yr yrs year years"),
+    # speed (metre / second)
+    ("speed", 1, "m/s", "m/s mps meters_per_second metres_per_second"),
+    ("speed", 1 / 3.6, "km/h", "km/h kmh kph kmph kilometers_per_hour kilometres_per_hour"),
+    ("speed", 0.44704, "mph", "mph mi/h miles_per_hour"),
+    ("speed", 0.514444444444, "knots", "kn kt kts knot knots"),
+    ("speed", 0.3048, "ft/s", "ft/s fps feet_per_second"),
+    # area (square metre)
+    ("area", 1, "m²", "m2 m² sq_m sqm square_meter square_meters square_metre square_metres"),
+    ("area", 1e6, "km²", "km2 km² sq_km square_kilometer square_kilometers"),
+    ("area", 1e-4, "cm²", "cm2 cm² sq_cm square_centimeter square_centimeters"),
+    ("area", 0.09290304, "ft²", "ft2 ft² sq_ft sqft square_foot square_feet"),
+    ("area", 0.00064516, "in²", "in2 in² sq_in square_inch square_inches"),
+    ("area", 0.83612736, "yd²", "yd2 yd² sq_yd square_yard square_yards"),
+    ("area", 2589988.110336, "mi²", "mi2 mi² sq_mi square_mile square_miles"),
+    ("area", 4046.8564224, "acres", "ac acre acres"),
+    ("area", 1e4, "ha", "ha hectare hectares"),
+    # data (byte)
+    ("data", 1, "B", "b byte bytes"),
+    ("data", 1 / 8, "bits", "bit bits"),
+    ("data", 1e3, "KB", "kb kilobyte kilobytes"),
+    ("data", 1e6, "MB", "mb megabyte megabytes"),
+    ("data", 1e9, "GB", "gb gigabyte gigabytes"),
+    ("data", 1e12, "TB", "tb terabyte terabytes"),
+    ("data", 1e15, "PB", "pb petabyte petabytes"),
+    ("data", 2**10, "KiB", "kib kibibyte kibibytes"),
+    ("data", 2**20, "MiB", "mib mebibyte mebibytes"),
+    ("data", 2**30, "GiB", "gib gibibyte gibibytes"),
+    ("data", 2**40, "TiB", "tib tebibyte tebibytes"),
+    # energy (joule)
+    ("energy", 1, "J", "j joule joules"),
+    ("energy", 1e3, "kJ", "kj kilojoule kilojoules"),
+    ("energy", 4.184, "cal", "cal calorie calories"),
+    ("energy", 4184, "kcal", "kcal kilocalorie kilocalories"),
+    ("energy", 3600, "Wh", "wh watt_hour watt_hours"),
+    ("energy", 3.6e6, "kWh", "kwh kilowatt_hour kilowatt_hours"),
+    ("energy", 1055.05585262, "BTU", "btu btus"),
+    # pressure (pascal)
+    ("pressure", 1, "Pa", "pa pascal pascals"),
+    ("pressure", 1e3, "kPa", "kpa kilopascal kilopascals"),
+    ("pressure", 1e5, "bar", "bar bars"),
+    ("pressure", 6894.757293168, "psi", "psi"),
+    ("pressure", 101325, "atm", "atm atmosphere atmospheres"),
+    ("pressure", 133.322387415, "mmHg", "mmhg"),
+    ("pressure", 3386.389, "inHg", "inhg"),
+    # power (watt)
+    ("power", 1, "W", "w watt watts"),
+    ("power", 1e3, "kW", "kw kilowatt kilowatts"),
+    ("power", 745.69987158227, "hp", "hp horsepower"),
+]
+
+UNITS = {}  # alias -> list of (dimension, factor, display)
+for dim, factor, display, aliases in UNIT_TABLE:
+    for alias in aliases.split() + [display.lower()]:
+        UNITS.setdefault(alias.replace("_", " "), []).append((dim, factor, display))
+
+# dedupe while keeping order
+UNITS = {k: list(dict.fromkeys(v)) for k, v in UNITS.items()}
+ALIASES = sorted(UNITS, key=len, reverse=True)  # longest first
+
+
+def lookup_unit(name):
+    name = name.strip().lower().rstrip("?.!").strip()
+    name = re.sub(r"^(a|an|one|the)\s+", "", name)
+    if name in UNITS:
+        return UNITS[name]
+    if name.endswith("s") and name[:-1] in UNITS:
+        return UNITS[name[:-1]]
+    return None
+
+
+def to_base(value, unit):
+    dim, factor, display = unit
+    if dim != "temp":
+        return value * factor
+    return {"°C": value + 273.15, "°F": (value - 32) * 5 / 9 + 273.15, "K": value}[display]
+
+
+def from_base(value, unit):
+    dim, factor, display = unit
+    if dim != "temp":
+        return value / factor
+    return {"°C": value - 273.15, "°F": (value - 273.15) * 9 / 5 + 32, "K": value}[display]
+
+
+def convert(value, src_opts, dst_opts):
+    """Pick the src/dst pair with matching dimension (oz can be mass or volume)."""
+    for s in src_opts:
+        for d in dst_opts:
+            if s[0] == d[0]:
+                return from_base(to_base(value, s), d), d
+    raise ValueError(f"can't convert {src_opts[0][2]} to {dst_opts[0][2]}")
+
+
+def split_value_unit(text, names):
+    """'10 lbs' -> (10, [units]); '5+5 kg' -> (10, ...); 'a gallon' -> (1, ...)."""
+    low = text.strip().lower()
+    for alias in ALIASES:
+        if low.endswith(alias):
+            before = low[: len(low) - len(alias)]
+            # don't take "t" out of "ft": the unit must not start mid-word
+            if before and before[-1].isalpha() and alias[0].isalpha():
+                continue
+            num = text.strip()[: len(before)].strip()
+            num = re.sub(r"^(a|an|one|the)$", "", num.lower()).strip()
+            value = evaluate(num, names) if num else 1
+            return value, UNITS[alias]
+    return None
+
+
+CONNECTOR = re.compile(r"(?<=\s)(?:to|in|into|as)(?=\s)|->|=>", re.I)
+QUESTION = re.compile(r"^(what\s+is|what's|whats|convert|how\s+much\s+is|calculate)\s+", re.I)
+
+
+def try_units(line, names):
+    """Return (value, display) if the line is a unit conversion, else None."""
+    text = line.strip()
+
+    # "how many cups in a gallon" / "how many feet are in 3 miles"
+    m = re.match(r"how\s+many\s+(.+?)\s+(?:are\s+)?(?:in|per)\s+(.+)$", text, re.I)
+    if m:
+        dst = lookup_unit(m.group(1))
+        src = split_value_unit(m.group(2), names)
+        if dst and src:
+            return convert(src[0], src[1], dst)
+
+    # "to kg" / "in oz": convert the last answer, if it had a unit
+    m = re.match(r"(?:to|in|into|as|->)\s+(.+)$", text, re.I)
+    if m and names.get("_unit"):
+        dst = lookup_unit(m.group(1))
+        if dst:
+            return convert(names["_"], [names["_unit"]], dst)
+
+    # "<value> <unit> to <unit>": try every connector position (so "10 in to cm" works)
+    unknown = None
+    for sep in CONNECTOR.finditer(text):
+        left, right = text[: sep.start()].strip(), text[sep.end():].strip()
+        if not left or not right:
+            continue
+        try:
+            src = split_value_unit(left, names)
+        except Exception:
+            continue
+        if not src:
+            continue
+        dst = lookup_unit(right)
+        if dst:
+            return convert(src[0], src[1], dst)
+        unknown = unknown or right
+    if unknown:
+        raise ValueError(f"unknown unit '{unknown}'")
+    return None
+
+
+# ── expressions ───────────────────────────────────────────────────────────────
+def evaluate(expr, names):
+    expr = expr.replace("^", "**").replace("×", "*").replace("÷", "/")
+    # hex literals first (so the x in 0xff isn't read as "times"), then x/X as multiply
+    expr = re.sub(r"(?<![\w.])0x([0-9a-fA-F]+)\b", lambda m: str(int(m.group(1), 16)), expr)
+    expr = re.sub(r"(?<=[\d).\s%])[xX](?=[\d(.\s])", "*", expr)
+    # percentages: "15% of 80" -> 15% * 80; a % not followed by a number/name is a percent
+    expr = re.sub(r"%\s*of\b", "%*", expr, flags=re.I)
+    expr = re.sub(r"%(?!\s*[\w(.])", f"*{PCT}", expr)
+    tree = ast.parse(expr, mode="eval")
+
+    def is_pct(node):
+        return (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult)
+                and isinstance(node.right, ast.Name) and node.right.id == PCT)
+
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in OPS:
+            left, right = walk(node.left), walk(node.right)
+            # 200 + 10% = 220, 200 - 10% = 180 (percent of the left side)
+            if isinstance(node.op, (ast.Add, ast.Sub)) and is_pct(node.right):
+                right = left * right
+            if isinstance(node.op, ast.Pow) and abs(right) > 10_000:
+                raise ValueError("exponent too large")
+            return OPS[type(node.op)](left, right)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in OPS:
+            return OPS[type(node.op)](walk(node.operand))
+        if isinstance(node, ast.Name):
+            if node.id == PCT:
+                return 0.01
+            if node.id in names:
+                return names[node.id]
+            raise NameError(f"unknown name '{node.id}'")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn = FUNCS.get(node.func.id)
+            if fn is None:
+                raise NameError(f"unknown function '{node.func.id}'")
+            return fn(*(walk(a) for a in node.args))
+        raise SyntaxError("unsupported expression")
+
+    return walk(tree)
+
+
+def fmt(x):
+    if isinstance(x, float):
+        x = round(x, 10)
+        if x.is_integer() and abs(x) < 1e16:
+            return str(int(x))
+        return f"{x:.10g}"
+    return str(x)
+
+
+def run(expr, names):
+    """Evaluate a line; returns the text to print."""
+    target = None
+    if "=" in expr and not any(op in expr for op in ("==", "<=", ">=", "!=", "=>")):
+        lhs, rhs = expr.split("=", 1)
+        if lhs.strip().isidentifier():
+            target, expr = lhs.strip(), rhs
+    expr = QUESTION.sub("", expr.strip()).rstrip("?").strip()
+
+    conv = try_units(expr, names)
+    if conv:
+        result, unit = conv
+        names["_unit"] = unit
+    else:
+        # a line starting with an operator continues from the last answer: "+20", "x3", "/4"
+        continuing = ("_" in names and re.match(r"(\*\*|[-+*/%^×÷xX])", expr)
+                      and not re.match(r"[xX][A-Za-z_]", expr))
+        if continuing:
+            expr = "(_) " + expr
+        else:
+            names["_unit"] = None  # a fresh number has no unit
+        result = evaluate(expr, names)
+        unit = names.get("_unit")
+
+    names["_"] = result
+    if target:
+        names[target] = result
+    return fmt(result) + (f" {unit[2]}" if unit else "")
+
+
+def explain(err):
+    if isinstance(err, SyntaxError):
+        return "didn't understand that (help for examples)"
+    if isinstance(err, ZeroDivisionError):
+        return "division by zero"
+    return str(err)
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):   # Windows: "ft²" isn't in its old default encoding
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    # launched from rofi's Scripts menu (rofi sets ROFI_RETV, no terminal), or with
+    # --window: reopen in the floating script window
+    if sys.argv[1:] == ["--window"] or (
+            len(sys.argv) == 1 and "ROFI_RETV" in os.environ and not sys.stdin.isatty()):
+        me = os.path.realpath(__file__)
+        opener = os.path.join(os.path.dirname(me), "lib", "open-window")
+        if not os.environ.get("IN_WINDOW") and os.path.exists(opener):
+            os.execv(opener, [opener, "Calculator", me])
+        sys.argv[1:] = []   # no window opener here: calculate in this terminal
+    names = dict(CONSTS)
+    if len(sys.argv) > 1:
+        if sys.argv[1] in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        try:
+            print(run(" ".join(sys.argv[1:]), names))
+            return 0
+        except Exception as err:
+            print(f"error: {explain(err)}", file=sys.stderr)
+            return 1
+
+    interactive = sys.stdin.isatty()
+    if interactive:
+        try:
+            import readline  # noqa: F401  (history / line editing; Windows has its own)
+        except ImportError:
+            pass
+        print("===== calculator =====")
+    status = 0
+    while True:
+        try:
+            line = input("> " if interactive else "")
+        except (EOFError, KeyboardInterrupt):
+            if interactive:
+                print()
+            break
+        line = line.strip()
+        if not line:
+            continue
+        if line in ("q", "quit", "exit"):
+            break
+        if line in ("clear", "reset"):
+            # forget the last answer, its unit and stored variables; wipe the screen
+            names = dict(CONSTS)
+            if interactive:
+                print("\033[H\033[2J\033[3J===== calculator =====", end="\n", flush=True)
+            continue
+        if line in ("help", "?", "h"):
+            print("Continuing:" + __doc__.split("Continuing:", 1)[1].split("Uses an AST")[0].rstrip())
+            continue
+        try:
+            print(run(line, names))
+        except Exception as err:
+            print(f"error: {explain(err)}", file=sys.stderr)
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,53 @@
+{
+    "input": {
+        "blocklist": [],
+        "plugins_order": [
+            "filter#0",
+            "rnnoise#0",
+            "compressor#0",
+            "limiter#0"
+        ],
+        "filter#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "type": "High-pass",
+            "mode": "RLC (BT)",
+            "slope": "x2",
+            "frequency": 100.0,
+            "quality": 0.7071
+        },
+        "rnnoise#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "enable-vad": true,
+            "vad-thres": 50.0,
+            "wet": 0.0,
+            "release": 20.0
+        },
+        "compressor#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "mode": "Downward",
+            "attack": 10.0,
+            "release": 150.0,
+            "threshold": -24.0,
+            "ratio": 2.5,
+            "knee": -6.0,
+            "makeup": 6.0
+        },
+        "limiter#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "mode": "Herm Thin",
+            "threshold": -1.5,
+            "attack": 5.0,
+            "release": 20.0,
+            "lookahead": 5.0,
+            "gain-boost": false
+        }
+    }
+}

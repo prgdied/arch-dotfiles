@@ -1,0 +1,361 @@
+# Umbriel: the same desktop as the niri session, plus HDR, more layouts and scratchpads.
+# A port of ~/.config/niri/config.kdl: same keys, rules, monitors and startup programs.
+# Reloads when saved. Check with: umbriel config validate
+# Scripts and Quickshell still say "niri msg ...": ~/scripts/umbriel/bin/niri translates (see PATH below).
+
+[include.optional]
+files = [
+  "~/.cache/wal/umbriel-colors.toml",         # pywal colors
+]
+
+[general]
+show_cheatsheet = false
+autostart = [
+  "exec ~/scripts/quickshell/lock.sh --after-lock awww-daemon",   # wallpaper only once the login lock is up
+  "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
+  "exec ~/scripts/quickshell/start-skwd.sh",
+{{- if not (stat (joinPath .chezmoi.homeDir ".config/systemd/user/quickshell.service")) }}
+  "quickshell",
+{{- end }}
+  "exec ~/scripts/quickshell/lock.sh --if-autologin",
+  "exec ~/scripts/window-placement.py",
+  "exec ~/scripts/touch-mode.sh startup",
+  "wl-paste --type text --watch cliphist store",
+  "wl-paste --type image --watch cliphist store",
+  "XDG_MENU_PREFIX=arch- kbuildsycoca6",
+  "[ -f ~/.config/sunshine/sunshine.conf ] && command -v sunshine >/dev/null && exec sunshine",
+  "[ -f ~/.config/sunshine/sunshine.conf ] && command -v sunshine >/dev/null && exec ~/scripts/sunshine-prep.sh wake-watch",
+]
+
+[environment]
+XDG_MENU_PREFIX = "arch-"
+QT_QPA_PLATFORMTHEME = "qt6ct"
+# scripts/umbriel/bin first: its "niri" answers `niri msg` from Umbriel. No $PATH expansion here.
+PATH = "{{ .chezmoi.homeDir }}/scripts/umbriel/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:{{ .chezmoi.homeDir }}/.radicle/bin:{{ .chezmoi.homeDir }}/.local/share/flatpak/exports/bin:/var/lib/flatpak/exports/bin:/usr/lib/jvm/default/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl:/opt/rocm/bin:/usr/lib/rustup/bin"
+
+# ── Monitors ────────────────────────────────────────────────────────────────
+# Found automatically. To pin one, add a block like this (`umbriel outputs` lists names and modes):
+#   [output.DP-1]
+#   mode = "2560x1440@165"
+#   position = [0, 0]
+#   scale = 1.0
+#   hdr = "auto"
+# hdr = "auto": the desktop stays SDR, the monitor switches to HDR for fullscreen HDR games/video.
+# Mod+Alt+H keeps it on (needed for X11/XWayland games, which auto can't detect).
+
+# ── Input ───────────────────────────────────────────────────────────────────
+[input.keyboard]
+numlock_toggle = true
+
+[input.touchpad]
+tap = true
+natural_scroll = true
+
+
+[input.focus]
+follows_mouse = "sloppy"
+follows_mouse_max_scroll = 0.0
+
+# ── Layout ──────────────────────────────────────────────────────────────────
+[hot_corners.top_left]   # overview, as niri does by default (off during fullscreen)
+enabled = true
+delay_ms = 100           # niri: at once
+action = "overview-toggle"
+
+[overview]
+close_buttons = false    # too easy to hit by touch; the close-window key works in the overview
+titles = false           # no window titles on the cards
+
+[layout]
+mode = "scrolling"       # Mod+D cycles scrolling / dwindle / master / stacking per workspace
+gap = 0                  # the 1 px borders are the gap (niri: gaps 1 with a 1 px focus ring)
+extent_presets = [0.5, 1.0]
+
+[layout.scrolling]
+center_focused = "never"
+center_underfull_strip = false
+
+[appearance]
+border_width = 1
+corner_radius = 6        # includes the border: 5 px inside, like niri
+
+[appearance.shadow]
+enabled = false
+
+# ── Animations: the diagonal corner wipe ────────────────────────────────────
+[effects.preset.wipe-in]
+kind = "animation"
+shader = "effects/wipe-in.glsl"
+
+[effects.preset.wipe-out]
+kind = "animation"
+shader = "effects/wipe-out.glsl"
+
+[animation.windows_in]
+duration_ms = 1400
+curve = "easeoutexpo"
+effect = "wipe-in"
+
+[animation.windows_out]
+duration_ms = 1400
+curve = "easeoutexpo"
+effect = "wipe-out"
+
+# ── Scratchpads (new, not in niri) ──────────────────────────────────────────
+[[scratchpad]]
+name = "main"            # Mod+Ctrl+S sends a window here (or back), Mod+S shows / hides
+
+[[scratchpad]]
+name = "term"            # Mod+A: drop-down terminal, started the first time
+spawn_when_empty = "foot --app-id=foot-scratch"
+hide_when_empty = true
+
+[[window_rule]]
+match.app_id = "^foot-scratch$"
+default_scratchpad = "term"
+default_floating_size = { width = 0.6, height = 0.6 }
+
+[[scratchpad]]
+name = "rice"        # the Rice Script's own drop-down terminal, so it never touches yours
+hide_when_empty = true
+
+[[window_rule]]
+match.app_id = "^foot-rice-pop$"
+default_scratchpad = "rice"
+default_floating_size = { width = 0.6, height = 0.6 }
+
+[[window_rule]]
+match.app_id = "^foot-rice-float$"
+default_floating = true
+
+# ── Window rules ────────────────────────────────────────────────────────────
+[[window_rule]]          # Factorio: fixed 60 fps, judders at 165 Hz without VRR
+match.app_id = "com.factorio.Factorio"
+vrr = "always"
+
+[[window_rule]]
+match.app_id = "firefox$"
+match.title = "^Picture-in-Picture$"
+default_floating = true
+
+[[window_rule]]          # terminals: 2 px corners
+match.app_id = ["^foot", '^org\.wezfurlong\.wezterm$']
+corner_radius = 3
+
+[[window_rule]]          # maximized / fullscreen: square, fill the screen right into the corners
+match.is_maximized = true
+corner_radius = 0
+
+[[window_rule]]
+match.is_maximized_to_edges = true
+corner_radius = 0
+
+[[window_rule]]
+match.is_fullscreen = true
+corner_radius = 0
+
+[[window_rule]]
+match.app_id = ["^foot$", "^foot-touchmode$"]
+default_maximize = true
+
+[[window_rule]]
+match.app_id = ["foot-fastfetch", "pwvucontrol"]
+default_floating = true
+default_floating_size_px = { width = 1200, height = 600 }
+
+[[window_rule]]
+match.app_id = "feh"
+default_floating = true
+
+[[window_rule]]
+match.app_id = "^steam$"
+match.title = '^notificationtoasts_\d+_desktop$'
+default_floating = true
+default_focused = false
+default_position = { x = 12, y = 12, anchor = "bottom_right" }
+
+[[window_rule]]
+match.app_id = "^steam$"
+match.title = "^Friends List$"
+default_floating = true
+default_floating_size_px = { width = 500, height = 1000 }
+
+[[window_rule]]
+match.app_id = "foot-rofiscript"
+default_floating = true
+default_floating_size_px = { width = 800, height = 400 }
+
+[[window_rule]]
+match.app_id = "scrcpy"
+default_floating = true
+default_floating_size_px = { {{ if eq .chezmoi.hostname "laptop" }}width = 528, height = 1130{{ else }}width = 650, height = 1400{{ end }} }
+
+[[window_rule]]          # Umbriel's own share picker / shortcut editor
+match.app_id = '^dev\.noctalia\.Umbriel'
+default_floating = true
+default_floating_size_px = { width = 800, height = 600 }
+
+# ── Keys ────────────────────────────────────────────────────────────────────
+[keybinds]
+"Mod+Shift+Slash" = "cheatsheet-toggle"
+
+"Mod+Return" = "spawn foot"
+"Mod+Space" = { action = "spawn ~/scripts/quickshell/rofi-launcher.sh", repeat = false }
+"Super+Shift+L" = { action = "spawn ~/scripts/quickshell/lock.sh", repeat = false }
+"Mod+E" = { action = "spawn dolphin", repeat = false }
+"Mod+W" = { action = "spawn firefox", repeat = false }
+"Mod+T" = { action = "spawn bash ~/scripts/quickshell/wallpaper-picker.sh", repeat = false }
+"Mod+Shift+T" = { action = "spawn bash ~/scripts/quickshell/select-wallpaper.sh random", repeat = false }
+"Mod+Shift+R" = { action = "spawn \"$HOME/scripts/rofi/Screen Recorder\" focused", repeat = false }
+"Super+Alt+S" = { action = "spawn pkill orca || exec orca", allow_when_locked = true, repeat = false }
+
+{{/* niri suspends on the power button by itself, Umbriel doesn't. Only where logind leaves the button to the
+     desktop (the laptop); elsewhere logind handles it and both would act. No "-" trimming here: it joined the
+     lines around this block where the condition is false. */}}
+{{ if and (stat "/etc/systemd/logind.conf") (regexMatch "(?m)^HandlePowerKey=ignore" (include "/etc/systemd/logind.conf")) }}
+"XF86PowerOff" = { action = "spawn systemctl suspend", allow_when_locked = true, repeat = false }
+{{ end }}
+"XF86AudioRaiseVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1+ -l 1.0", allow_when_locked = true }
+"XF86AudioLowerVolume" = { action = "spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.1-", allow_when_locked = true }
+"XF86AudioMute" = { action = "spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", allow_when_locked = true, repeat = false }
+"XF86AudioMicMute" = { action = "spawn ~/scripts/quickshell/mic-mute.sh", allow_when_locked = true, repeat = false }
+"XF86AudioPlay" = { action = "spawn playerctl play-pause", allow_when_locked = true, repeat = false }
+"XF86AudioStop" = { action = "spawn playerctl stop", allow_when_locked = true, repeat = false }
+"XF86AudioPrev" = { action = "spawn playerctl previous", allow_when_locked = true, repeat = false }
+"XF86AudioNext" = { action = "spawn playerctl next", allow_when_locked = true, repeat = false }
+"XF86MonBrightnessUp" = { action = '''spawn brightnessctl --class=backlight set +10% && quickshell ipc call osd update brightness $(brightnessctl i | grep -oP '\(\K\d+(?=%\))')''', allow_when_locked = true }
+"XF86MonBrightnessDown" = { action = '''spawn brightnessctl --class=backlight set 10%- && quickshell ipc call osd update brightness $(brightnessctl i | grep -oP '\(\K\d+(?=%\))')''', allow_when_locked = true }
+"Mod+M" = { action = "spawn ~/scripts/quickshell/mic-mute.sh", repeat = false }
+
+"Mod+grave" = { action = "overview-toggle", repeat = false }
+"Mod+C" = { action = "window-close", repeat = false }
+
+"Mod+Left" = "window-focus-left"
+"Mod+Down" = "window-focus-down"
+"Mod+Up" = "window-focus-up"
+"Mod+Right" = "window-focus-right"
+"Mod+H" = "window-focus-left"
+"Mod+J" = "window-focus-down"
+"Mod+K" = "window-focus-up"
+"Mod+L" = "window-focus-right"
+
+"Mod+Ctrl+Left" = "column-move-left"
+"Mod+Ctrl+Down" = "window-move-down"
+"Mod+Ctrl+Up" = "window-move-up"
+"Mod+Ctrl+Right" = "column-move-right"
+"Mod+Ctrl+H" = "column-move-left"
+"Mod+Ctrl+J" = "window-move-down"
+"Mod+Ctrl+K" = "window-move-up"
+"Mod+Ctrl+L" = "column-move-right"
+
+"Mod+Home" = "column-focus-first"
+"Mod+End" = "column-focus-last"
+"Mod+Ctrl+Home" = "column-move-to-first"
+"Mod+Ctrl+End" = "column-move-to-last"
+
+"Mod+Shift+Left" = "output-focus-left"
+"Mod+Shift+Down" = "output-focus-down"
+"Mod+Shift+Up" = "output-focus-up"
+"Mod+Shift+Right" = "output-focus-right"
+"Mod+Shift+H" = "output-focus-left"
+"Mod+Shift+J" = "output-focus-down"
+"Mod+Shift+K" = "output-focus-up"
+
+"Mod+Shift+Ctrl+Left" = "column-move-to-output-left"
+"Mod+Shift+Ctrl+Down" = "column-move-to-output-down"
+"Mod+Shift+Ctrl+Up" = "column-move-to-output-up"
+"Mod+Shift+Ctrl+Right" = "column-move-to-output-right"
+"Mod+Shift+Ctrl+H" = "column-move-to-output-left"
+"Mod+Shift+Ctrl+J" = "column-move-to-output-down"
+"Mod+Shift+Ctrl+K" = "column-move-to-output-up"
+"Mod+Shift+Ctrl+L" = "column-move-to-output-right"
+
+"Mod+Page_Down" = "workspace-next"
+"Mod+Page_Up" = "workspace-previous"
+"Mod+U" = "workspace-next"
+"Mod+I" = "workspace-previous"
+"Mod+Ctrl+Page_Down" = "column-move-to-workspace-next"
+"Mod+Ctrl+Page_Up" = "column-move-to-workspace-previous"
+"Mod+Ctrl+U" = "column-move-to-workspace-next"
+"Mod+Ctrl+I" = "column-move-to-workspace-previous"
+"Mod+Shift+Page_Down" = "workspace-move-down"
+"Mod+Shift+Page_Up" = "workspace-move-up"
+"Mod+Shift+U" = "workspace-move-down"
+"Mod+Shift+I" = "workspace-move-up"
+
+"Mod+Shift+WheelDown" = { action = "workspace-next", cooldown_ms = 150 }
+"Mod+Shift+WheelUp" = { action = "workspace-previous", cooldown_ms = 150 }
+"Mod+Ctrl+WheelDown" = { action = "column-move-to-workspace-next", cooldown_ms = 150 }
+"Mod+Ctrl+WheelUp" = { action = "column-move-to-workspace-previous", cooldown_ms = 150 }
+"Mod+WheelRight" = "window-focus-right"
+"Mod+WheelLeft" = "window-focus-left"
+"Mod+Ctrl+WheelRight" = "column-move-right"
+"Mod+Ctrl+WheelLeft" = "column-move-left"
+"Mod+WheelDown" = "window-focus-right"
+"Mod+WheelUp" = "window-focus-left"
+"Mod+Ctrl+Shift+WheelDown" = "column-move-right"
+"Mod+Ctrl+Shift+WheelUp" = "column-move-left"
+
+"Mod+1" = "workspace-switch --index 1"
+"Mod+2" = "workspace-switch --index 2"
+"Mod+3" = "workspace-switch --index 3"
+"Mod+4" = "workspace-switch --index 4"
+"Mod+5" = "workspace-switch --index 5"
+"Mod+6" = "workspace-switch --index 6"
+"Mod+7" = "workspace-switch --index 7"
+"Mod+8" = "workspace-switch --index 8"
+"Mod+9" = "workspace-switch --index 9"
+"Mod+0" = "workspace-switch --index 10"
+"Mod+Shift+1" = "column-move-to-workspace --index 1"
+"Mod+Shift+2" = "column-move-to-workspace --index 2"
+"Mod+Shift+3" = "column-move-to-workspace --index 3"
+"Mod+Shift+4" = "column-move-to-workspace --index 4"
+"Mod+Shift+5" = "column-move-to-workspace --index 5"
+"Mod+Shift+6" = "column-move-to-workspace --index 6"
+"Mod+Shift+7" = "column-move-to-workspace --index 7"
+"Mod+Shift+8" = "column-move-to-workspace --index 8"
+"Mod+Shift+9" = "column-move-to-workspace --index 9"
+"Mod+Shift+0" = "column-move-to-workspace --index 10"
+
+"Mod+BracketLeft" = "window-consume-or-expel-left"
+"Mod+BracketRight" = "window-consume-or-expel-right"
+"Mod+Comma" = "window-consume-from-right"
+"Mod+Period" = "window-consume-or-expel-right"
+
+"Mod+R" = "window-cycle-primary-extent"
+"Mod+Ctrl+Shift+R" = "window-cycle-secondary-extent"
+"Mod+Ctrl+R" = "spawn niri msg action reset-window-height"
+"Mod+F" = { action = "window-toggle-maximize", repeat = false }
+"Mod+Shift+F" = { action = "window-toggle-fullscreen", repeat = false }
+"Mod+Ctrl+F" = { action = "spawn niri msg action expand-column-to-available-width", repeat = false }
+
+"Mod+G" = "column-center"
+"Mod+Ctrl+G" = "column-center"
+
+"Mod+Minus" = "window-modify-primary-extent -0.1"
+"Mod+Equal" = "window-modify-primary-extent +0.1"
+"Mod+Shift+Minus" = "window-modify-secondary-extent -0.1"
+"Mod+Shift+Equal" = "window-modify-secondary-extent +0.1"
+
+"Mod+V" = { action = "window-toggle-floating", repeat = false }
+"Mod+Shift+V" = { action = "window-focus-switch-floating", repeat = false }
+"Mod+Q" = { action = "column-toggle-tabbed", repeat = false }
+
+"Print" = { action = "spawn ~/scripts/umbriel/screenshot.sh region", repeat = false }
+"Ctrl+Print" = { action = "spawn ~/scripts/umbriel/screenshot.sh screen", repeat = false }
+"Mod+Shift+S" = { action = "spawn ~/scripts/umbriel/screenshot.sh screen", repeat = false }
+"Alt+Print" = { action = "spawn ~/scripts/umbriel/screenshot.sh window", repeat = false }
+
+"Mod+Escape" = { action = "shortcuts-inhibit-toggle", allow_when_inhibited = true, repeat = false }
+"Mod+Shift+E" = { action = "session-quit", repeat = false }
+"Ctrl+Alt+Delete" = { action = "session-quit", repeat = false }
+"Mod+Shift+P" = { action = "spawn qs ipc call idle screensOff", repeat = false }
+
+# New in Umbriel
+"Mod+S" = "scratchpad-toggle main"
+"Mod+Ctrl+S" = { action = "window-toggle-scratchpad main", repeat = false }
+"Mod+A" = "scratchpad-toggle term"
+"Mod+Tab" = "window-focus-last"
+"Mod+D" = { action = "workspace-set-layout toggle", repeat = false }
+"Mod+Shift+D" = { action = "workspace-set-layout scrolling", repeat = false }
+"Mod+Alt+H" = { action = "spawn ~/scripts/umbriel/hdr.sh toggle", repeat = false }

@@ -1,0 +1,146 @@
+# Arch Linux + niri / Umbriel + quickshell
+
+A complete Wayland desktop on Arch Linux: the [niri](https://github.com/YaLTeR/niri)
+scrolling compositor and/or [Umbriel](https://docs.noctalia.dev/umbriel/) (same keys and look, plus
+HDR, other layouts and scratchpads), a custom [quickshell](https://quickshell.org) bar and panels,
+pywal colors that follow your wallpaper, and a one-shot installer.
+
+## Install
+
+1. Boot the [Arch ISO](https://archlinux.org/download/) in **UEFI** mode and connect to the
+   internet (`iwctl` for Wi-Fi).
+2. Run:
+   ```sh
+   pacman -Sy --noconfirm git
+   git clone <this repo> /root/dotfiles
+   bash /root/dotfiles/install/install.sh
+   ```
+3. Answer the questions (disk, root size, user, timezone). The installer:
+   - **erases the chosen disk** and creates EFI (1 GiB) + root (default 64 GiB) + a
+     separate **/home** on the rest, or installs into a disk's **free space** next to Windows
+     or another Linux (see [Dual boot](#dual-boot-next-to-windows-or-another-linux))
+   - installs niri, Umbriel or both (default; answers file `DESKTOPS=both|niri|umbriel`)
+   - installs the desktop (~5.5 GB) and the optional apps you pick (~11 GB if all): all, none, or
+     by number from a list (office, creative, gaming, VMs, Docker, emulators, mic cleanup, Lossless Scaling…)
+   - optional **disk encryption** (LUKS2 on / and /home): unlocks by itself with the TPM if the PC
+     has one (remote reboots keep working), else asks for the password; prints a recovery key and
+     leaves it in `~/DISK-ENCRYPTION.txt`
+   - detects your CPU microcode and GPU drivers (AMD / Intel / NVIDIA / VM)
+   - sets up systemd-boot, NetworkManager, sddm, zram swap, and this dotfiles repo via
+     [chezmoi](https://chezmoi.io)
+4. Reboot and log in. With both desktops installed, click the session name at the bottom left of
+   the login screen to choose; it remembers the last one.
+
+### Printing, fingerprint, remote access
+
+- **Printers** need no setup if they are driverless (AirPrint / IPP Everywhere: most network and USB
+  printers since about 2010): they show up in every print dialog. For others open **Print Settings**.
+- **Fingerprint reader**: support is installed when a known one is found. Run `fprintd-enroll` once,
+  then it unlocks the lock screen.
+- **Tailscale** (optional group *remote*) reaches your machines from anywhere, and stays off until you
+  sign in with `sudo tailscale up`. With that group the installer also asks whether to allow **SSH**
+  logins (default no; answers file: `SSH=yes`).
+
+### Streaming to a PC nobody is at (Sunshine)
+
+With the streaming group picked, the installer asks two more questions. Both are **off** by default:
+
+- **Wake-on-LAN**: turn the PC on from another device (Moonlight: *Wake PC*). Needs a network cable
+  and usually a BIOS setting (Wake-on-LAN / Power On By PCI-E on, ErP off). The wake signal only
+  works inside your home network; from elsewhere, a device at home that is on has to send it.
+- **Logging in after a restart**: Sunshine only runs once you're logged in, so Moonlight can't connect
+  while the PC waits at its login screen. Pick one:
+  1. *Nothing special* (default): log in at the PC first.
+  2. *From another device, when you want to*: `ssh YOU@PC sudo remote-login` logs you in with the screen
+     locked; then connect with Moonlight and type your password there. Turns SSH logins on, so use a
+     strong password. That one command needs no sudo password; nothing else changes.
+     Turn it off: `sudo rm /usr/local/bin/remote-login /etc/sudoers.d/remote-login /etc/sddm.conf.d/99-remote-login.conf`
+  3. *Always by itself*, then the lock screen.
+
+     > **Security:** less safe than the other two. Your account is logged in and its programs are
+     > running before anyone types a password, and for a moment at startup the screen isn't locked yet.
+     > With disk encryption and a TPM, the lock screen is all that protects your files. Leave it off on
+     > laptops and where people you don't trust can get to the PC.
+     > Turn it off: `sudo rm /etc/sddm.conf.d/20-autologin.conf`
+
+  Encrypted disk without a TPM: the PC waits for the disk password at every start, so it can't be
+  started remotely.
+
+Set a Sunshine username and password and pair your device once at the PC first.
+(Answers file: `WOL=yes`, `AUTOLOGIN=ondemand` with `SSH=yes`, or `AUTOLOGIN=yes`.)
+
+### Dual boot (next to Windows or another Linux)
+
+By default the installer erases the whole disk you pick; that's the simplest and safest choice,
+e.g. a second drive. To keep another system on the same drive instead, first make 30+ GiB
+(60+ recommended) of **unallocated** space on it, from that system:
+
+- **Another Linux:** shrink its partition from a live USB with GParted (a mounted ext4 can't
+  shrink). Space inside its LVM volume group or encrypted container doesn't count: it has to be
+  unallocated on the disk. Disks with an old MBR (BIOS-mode) partition table aren't offered the
+  option; the installer is UEFI only.
+- **Windows:**
+   - **Back up** anything important.
+   - Get your **BitLocker recovery key** (account.microsoft.com/devices/recoverykey, or
+     `manage-bde -protectors -get C:`). Most Windows 11 PCs encrypt the drive on their own, and
+     turning Secure Boot off (needed to boot the ISO) or changing the boot order can make Windows
+     ask for this key. Without it you're locked out of Windows.
+   - Turn off **Fast Startup** (Control Panel → Power Options → Choose what the power buttons do).
+   - Make room: **Disk Management** → right-click C: → **Shrink Volume** (30 GiB minimum,
+     60+ recommended). Leave the new space *unallocated*.
+Then boot the ISO and pick that disk. When it has 30+ GiB unallocated, the installer asks
+**1) erase the whole disk** or **2) install into the free space**; pick 2, read the warnings
+(only the ones for what's on that disk), and confirm. (Answers file: `INSTALL_MODE=free`.)
+
+What it does: creates its partitions only inside the free space and never resizes, moves or
+formats an existing partition. Arch gets its own 1 GiB boot partition (XBOOTLDR; Windows' EFI
+partition is often only 100 MB) and only adds systemd-boot to the existing EFI partition (mounted
+at `/efi`); the other system's boot files, including the fallback `EFI/Boot/bootx64.efi`, are left
+alone. At every start a menu offers **Arch Linux (hostname)** (default, after 5 s) plus:
+
+- **Windows Boot Manager**, found by systemd-boot itself;
+- another Linux's loader on the EFI partition, e.g. **Ubuntu (GRUB)**: the installer adds an
+  entry for each one it finds (`EFI/<name>/shimx64.efi`, `grubx64.efi`, ...);
+- another systemd-boot install's own entries, which the menu shows as they are.
+
+With Windows on the disk the hardware clock is kept in local time like Windows does, so both
+show the right time (two Linux systems both use UTC).
+
+If the PC boots straight into the other system (after a Windows update or a firmware reset), choose
+**Linux Boot Manager** in the PC's boot menu (often F12 / F11 / Esc at power-on) or move it to
+the top of the BIOS boot order.
+
+Offline ISO and running it in a VM (virt-manager settings, black screen and cursor
+fixes): see [`install/VM.md`](install/VM.md).
+
+Unattended installs: copy `install/answers.example.conf`, fill it in, then run
+`bash install.sh answers.conf`.
+
+## After installing
+
+- **Wallpapers:** put images in `~/Pictures/Wallpapers/`, then press `Mod+T` to pick one
+  (`Mod+Shift+T` for a random one). Colors follow the wallpaper; until then the desktop
+  uses Gruvbox Dark.
+- **Monitors:** niri detects them automatically. To pin modes or scaling, add `output`
+  blocks to `~/.config/niri/config.kdl` (`niri msg outputs` lists names and modes).
+  Umbriel: `[output.NAME]` blocks in `~/.config/umbriel/config.toml` (`umbriel outputs`).
+- **Touch, on-screen keyboard and controller:** see [TOUCH-AND-CONTROLLER.md](TOUCH-AND-CONTROLLER.md)
+  (gestures, the action sheet, every controller button, settings).
+- **Tablets, Home Assistant panels, voice:** [TABLET.md](TABLET.md). Read it before installing on a tablet.
+- **Changing the bar and panels:** [QUICKSHELL.md](QUICKSHELL.md)
+- **Font:** rofi > Scripts > *System Font* changes it everywhere.
+- **Packages:** everything it installs, official repos vs AUR, in [PACKAGES.md](PACKAGES.md)
+- **Updating:** rofi **Update** updates the system and then (asks first) pulls the latest dotfiles
+  from this repo with `chezmoi update`; chezmoi asks before overwriting a file you changed
+  yourself. Your own edits: change files in place, then `chezmoi re-add`. Installed from an ISO
+  made before 2026-12-03? Point it here once: `chezmoi git -- remote set-url origin <this repo's URL>`.
+
+## Package lists
+
+`install/packages/`: `base`, `desktop` and `desktop-aur` are always installed;
+`desktop-niri` and `desktop-umbriel` depending on the desktop you pick;
+`apps` and `apps-aur` are optional and grouped: each `## id: description` line starts a group the
+installer lists by number (Enter = all, n = none, or the numbers you want; the part in brackets is
+shown dimmed next to the name; answers file `APPS=all|none|id,id,...`).
+Add your own group by adding such a header and its packages. AUR packages are built with
+[yay](https://github.com/Jguer/yay).

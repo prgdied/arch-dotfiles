@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Start the Arch system that install-arch put on this machine, straight from the
+# installer (kexec), without going through the firmware boot menu.
+set -euo pipefail
+root=$(blkid -t PARTLABEL=root -o device 2>/dev/null | head -1 || true)
+[[ -n "$root" ]] || { echo "No installed system found (no partition named 'root' from install-arch)."; exit 1; }
+disk=/dev/$(lsblk -no PKNAME "$root")
+# kernels: the EFI partition (erase-disk install) or the arch-boot XBOOTLDR one (free-space install)
+esp=$(blkid -t PARTLABEL=arch-boot -o device 2>/dev/null | grep "^$disk" | head -1 || true)
+[[ -n "$esp" ]] || esp=$(blkid -t PARTLABEL=EFI -o device 2>/dev/null | grep "^$disk" | head -1 || true)
+[[ -n "$esp" ]] || { echo "Found $root but no boot partition on $disk."; exit 1; }
+mnt=$(mktemp -d); mount -o ro "$esp" "$mnt"; trap 'umount "$mnt" 2>/dev/null || true' EXIT
+entry=$(ls "$mnt"/loader/entries/arch*.conf 2>/dev/null | grep -v fallback | head -1 || true)
+[[ -f "$entry" ]] || { echo "No boot entry on $esp."; exit 1; }
+kernel="$mnt$(awk '/^linux/{print $2}' "$entry")"
+options=$(sed -n 's/^options *//p' "$entry")
+# kexec takes one initrd: microcode + initramfs concatenated (the kernel reads concatenated cpio archives)
+for i in $(awk '/^initrd/{print $2}' "$entry"); do cat "$mnt$i"; done > /tmp/boot-installed-initrd.img
+kexec -l "$kernel" --initrd=/tmp/boot-installed-initrd.img --command-line="$options"
+echo "Starting the installed system on $disk (you can remove the USB stick now)..."
+systemctl kexec

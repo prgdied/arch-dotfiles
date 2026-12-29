@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# --- Script requirements ---
+# astroterm (in the desktop package list; https://github.com/da-luce/astroterm for other systems)
+
+# started without a terminal (rofi, a key): open one; in a terminal, run right here
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window"  "Astroterm" "$0" "$@"
+fi
+
+command -v astroterm >/dev/null || { echo "astroterm isn't installed: https://github.com/da-luce/astroterm"; exit 1; }
+
+# Location ("lat,lon"): the last one seen without a VPN (saved by the bar's weather, ~/scripts/quickshell/weather.sh),
+# else from the public address; New York if that fails or there's no network
+echo "Finding your sky…"
+latlon=$(head -n1 "${XDG_STATE_HOME:-$HOME/.local/state}/quickshell/last-location" 2>/dev/null)
+[[ -n $latlon ]] || latlon=$(curl -s -m 5 "https://ipapi.co/latlong" 2>/dev/null)
+if [[ $latlon =~ ^-?[0-9.]+,-?[0-9.]+$ ]]; then
+    lat=${latlon%,*}; lon=${latlon#*,}
+else
+    lat="40.7128"; lon="-74.0060"
+fi
+
+exec astroterm -m --color --constellations --fps 64 --latitude "$lat" --longitude "$lon" --speed 1

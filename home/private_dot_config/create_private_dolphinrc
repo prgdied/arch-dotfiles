@@ -1,0 +1,4 @@
+# Seed for a fresh install (chezmoi create_: never overwrites an existing dolphinrc).
+# Outside Plasma, KDE apps default to Breeze Light unless they name a scheme.
+[UiSettings]
+ColorScheme=BreezeDark

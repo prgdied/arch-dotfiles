@@ -1,0 +1,22 @@
+# lsfg-vk: Lossless Scaling frame generation on Linux (see ~/Games/README.md, "Frame generation").
+# Written only when there is no config yet; lsfg-vk-ui ("Configure lsfg-vk" in the app menu) edits it.
+# Needs Lossless Scaling owned and installed through Steam: its Lossless.dll is found automatically in
+# the default Steam library. Without it nothing happens.
+version = 2
+
+[global]
+allow_fp16 = true
+log_level = "info"
+# dll = "/path/to/SteamLibrary/steamapps/common/Lossless Scaling/Lossless.dll"   # other Steam libraries
+
+# Doubles the frame rate of the emulators (60 -> 120 fps). Worth it on 120 Hz+ screens; on a 60 Hz
+# screen it only adds latency: remove the names from active_in (or set multiplier = 1) there.
+[[profile]]
+name = "Emulators 2x"
+active_in = [ "retroarch", "dolphin-emu" ]
+multiplier = 2
+flow_scale = 0.8
+performance_mode = true
+pacing_mode = "vsync"
+override_present_mode = true
+preserve_swapchain_image_count = false

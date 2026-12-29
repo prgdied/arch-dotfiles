@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Microphone cleanup on/off (EasyEffects + DeepFilterNet noise removal).
+#   On  -> starts EasyEffects in the background, loads this machine's preset and makes its cleaned mic
+#          ("Easy Effects Source") the default input, so calls/apps use it automatically.
+#   Off -> puts the previous default mic back and quits EasyEffects.
+# Preset, first match:
+#   "Mic - calls (<hostname>, battery)"  on battery, if this machine has a tuned battery variant
+#   "Mic - calls (<hostname>)"           this machine's tuned preset (gate level measured for its mic)
+#   "Mic - light"   on battery: RNNoise, ~7% of a core; fine for quiet rooms and most calls
+#   "Mic - strong"  otherwise: DeepFilterNet, much better with mechanical keyboards/controllers, ~45% of a core
+# Override with MIC_PRESET="name".
+# Needs: easyeffects, deepfilternet-plugin-pipewire-bin (DeepFilterNet LADSPA).
+
+PRESETS=~/.local/share/easyeffects/input
+STATE=${XDG_RUNTIME_DIR:-/tmp}/mic-cleanup-previous-source
+EE_SRC=easyeffects_source
+
+note() { notify-send -a "Mic Cleanup" -i audio-input-microphone "Mic Cleanup" "$1"; }
+
+on_battery() {   # true when no AC adapter is online (laptops); desktops have none -> false
+    local ac
+    for ac in /sys/class/power_supply/*/online; do
+        [[ -f $ac && $(cat "$ac") == 1 ]] && return 1
+    done
+    ls /sys/class/power_supply/BAT* >/dev/null 2>&1
+}
+
+pick_preset() {
+    [[ -n $MIC_PRESET ]] && { echo "$MIC_PRESET"; return; }
+    local host; host=$(cat /etc/hostname 2>/dev/null || uname -n)
+    # on battery, a lighter variant (RNNoise instead of DeepFilterNet) if this machine has one
+    if on_battery && [[ -f "$PRESETS/Mic - calls ($host, battery).json" ]]; then echo "Mic - calls ($host, battery)"; return; fi
+    [[ -f "$PRESETS/Mic - calls ($host).json" ]] && { echo "Mic - calls ($host)"; return; }
+    # no tuned preset: light (RNNoise) on battery, strong (DeepFilterNet) otherwise
+    on_battery && echo "Mic - light" || echo "Mic - strong"
+}
+
+ee_running() { pgrep -x easyeffects >/dev/null; }
+is_on() { ee_running && [[ $(pactl get-default-source 2>/dev/null) == "$EE_SRC" ]]; }
+
+if is_on; then
+    prev=$(cat "$STATE" 2>/dev/null)
+    # fall back to the first real (non-monitor, non-EasyEffects) input
+    [[ -z $prev ]] && prev=$(pactl list short sources | awk '$2 !~ /monitor|easyeffects/ {print $2; exit}')
+    [[ -n $prev ]] && pactl set-default-source "$prev"
+    easyeffects -q >/dev/null 2>&1
+    note "Off: using the raw microphone${prev:+ ($prev)}"
+    exit 0
+fi
+
+command -v easyeffects >/dev/null || { note "EasyEffects isn't installed"; exit 1; }
+ls /usr/lib/ladspa/libdeep_filter_ladspa.so >/dev/null 2>&1 \
+    || note "DeepFilterNet plugin missing (deepfilternet-plugin-pipewire-bin): no noise removal"
+
+cur=$(pactl get-default-source 2>/dev/null)
+[[ -n $cur && $cur != "$EE_SRC" ]] && echo "$cur" > "$STATE"
+
+ee_running || { setsid easyeffects --hide-window >/dev/null 2>&1 < /dev/null & }
+for _ in $(seq 50); do pactl list short sources | grep -q "$EE_SRC" && break; sleep 0.2; done
+pactl list short sources | grep -q "$EE_SRC" || { note "EasyEffects didn't start"; exit 1; }
+
+preset=$(pick_preset)
+easyeffects -l "$preset" >/dev/null 2>&1
+pactl set-default-source "$EE_SRC"
+note "On: \"$preset\" (calls use \"Easy Effects Source\")"

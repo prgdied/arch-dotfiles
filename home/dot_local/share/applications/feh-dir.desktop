@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=feh (whole folder)
+Comment=View an image and flip through the rest of its folder
+Exec=sh -c 'exec "$HOME/scripts/feh-open.sh" "$@"' feh-open %F
+Icon=feh
+Terminal=false
+NoDisplay=true
+MimeType=image/jpeg;image/png;image/webp;image/gif;image/bmp;image/tiff;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-xpixmap;image/svg+xml;

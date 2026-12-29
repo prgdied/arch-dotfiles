@@ -1,0 +1,1228 @@
+#!/bin/sh
+
+# --- Script requirements ---
+# python-evdev (in the desktop package list)
+# add user to input group or run as root
+# Sandbox windows: python-xlib + xorg-xwayland (also in the desktop list), run as your user
+
+""":"
+if [ -z "${IN_WINDOW:-}" ] && ! { [ -t 0 ] && [ -t 1 ]; }; then
+  exec "$(dirname "$(realpath "$0")")/lib/open-window" -s 520x320 -e shell "MacroMan" "$0" "$@"
+fi
+exec python3 "$0" "$@"
+":"""
+
+import os
+import sys
+import json
+import time
+import random
+import signal
+import termios
+import threading
+import subprocess
+from pathlib import Path
+import evdev
+from evdev import InputDevice, ecodes, UInput
+try:
+    from Xlib import X, display as xdisplay
+    from Xlib.ext import xtest, record
+    from Xlib.protocol import rq
+    HAVE_XLIB = True
+except ImportError:
+    HAVE_XLIB = False
+
+# --- Configuration ---
+SAVE_DIR = Path.home() / ".local" / "share" / "simple_macros"
+
+TOUCHPAD_ABS_CODES = {
+    ecodes.ABS_MT_SLOT, ecodes.ABS_MT_TRACKING_ID,
+    ecodes.ABS_MT_POSITION_X, ecodes.ABS_MT_POSITION_Y,
+}
+TOUCHPAD_KEY_CODES = {
+    ecodes.BTN_LEFT, ecodes.BTN_TOUCH, ecodes.BTN_TOOL_FINGER,
+    ecodes.BTN_TOOL_DOUBLETAP, ecodes.BTN_TOOL_TRIPLETAP,
+}
+
+POINTER_BUTTONS = {
+    ecodes.BTN_LEFT, ecodes.BTN_RIGHT, ecodes.BTN_MIDDLE,
+    ecodes.BTN_SIDE, ecodes.BTN_EXTRA, ecodes.BTN_FORWARD, ecodes.BTN_BACK,
+}
+GAMEPAD_BTN_MIN, GAMEPAD_BTN_MAX = 0x130, 0x13e
+
+# --- Helper to identify our own uinput virtual devices ---
+def is_our_virtual_device(dev):
+    if dev.name == "Generic USB Keyboard/Mouse Combo":
+        return True
+    if dev.phys and "uinput" in dev.phys.lower():
+        return True
+    if "uinput" in dev.name.lower() or "macromanager" in dev.name.lower():
+        return True
+    return False
+
+# --- Device classification ---
+def classify_device(dev):
+    try:
+        caps = dev.capabilities(verbose=False)
+        props = dev.input_props() if callable(dev.input_props) else dev.input_props
+    except Exception:
+        return 'other'
+    
+    key_codes = set(caps.get(ecodes.EV_KEY, []))
+    abs_codes = set(caps.get(ecodes.EV_ABS, []))
+
+    # A gamepad has gamepad buttons AND axes, and is not a full keyboard. Virtual keyboards
+    # (Sunshine's "libvirtualhid Keyboard") advertise every BTN_* code, so without the
+    # keyboard check they were mirrored and grabbed as "the gamepad".
+    is_keyboard = ecodes.KEY_A in key_codes and ecodes.KEY_Z in key_codes
+    has_pad_buttons = any(GAMEPAD_BTN_MIN <= c <= GAMEPAD_BTN_MAX for c in key_codes if isinstance(c, int))
+    if has_pad_buttons and abs_codes and not is_keyboard:
+        return 'gamepad'
+    has_mt = ecodes.ABS_MT_POSITION_X in abs_codes or ecodes.ABS_X in abs_codes
+    
+    # Touchscreens typically have INPUT_PROP_DIRECT or direct touch without touchpad tool buttons
+    is_touchscreen = ecodes.INPUT_PROP_DIRECT in props or (
+        has_mt and ecodes.BTN_TOUCH in key_codes and 
+        ecodes.BTN_TOOL_FINGER not in key_codes and 
+        ecodes.INPUT_PROP_BUTTONPAD not in props
+    )
+    if is_touchscreen:
+        return 'touchscreen'
+
+    is_touchpad_like = bool(abs_codes) and (
+        ecodes.BTN_TOOL_FINGER in key_codes or
+        ecodes.INPUT_PROP_BUTTONPAD in props or
+        ecodes.INPUT_PROP_POINTER in props or
+        ecodes.ABS_MT_POSITION_X in abs_codes
+    )
+    if is_touchpad_like:
+        return 'touchpad'
+
+    has_rel_xy = ecodes.EV_REL in caps and ecodes.REL_X in caps.get(ecodes.EV_REL, [])
+    if has_rel_xy:
+        return 'mouse'
+    return 'other'
+
+# --- State Management ---
+current_mode = 'MENU'
+events = []
+events_lock = threading.Lock()
+start_time = None
+macro_duration = 0.0   # F8-start to F8-stop, so the pause at the end of a loop is kept
+macro_type = 'evdev'   # 'evdev' = whole-desktop macro, 'x11' = sandbox macro (absolute X coords)
+current_macro_name = "None"
+playback_stop = threading.Event()
+playback_thread = None
+loop_playback = True
+humanize_playback = False
+
+# --- Settings persistence ---
+CONFIG_DIR = Path.home() / ".config" / "simple_macros"
+CONFIG_PATH = CONFIG_DIR / "config.json"
+
+def load_config():
+    global humanize_playback
+    try:
+        with open(CONFIG_PATH, 'r') as f:
+            cfg = json.load(f)
+        humanize_playback = bool(cfg.get("humanize_playback", humanize_playback))
+    except Exception:
+        pass
+
+def save_config():
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(CONFIG_PATH, 'w') as f:
+            json.dump({
+                "humanize_playback": humanize_playback,
+            }, f, indent=2)
+    except Exception:
+        pass
+
+load_config()
+
+# --- Terminal Input Helper ---
+def clean_input(prompt):
+    try:
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except Exception:
+        pass
+    return input(prompt)
+
+# --- Notifications ---
+def send_notification(title, message):
+    if os.geteuid() == 0 and os.environ.get("SUDO_UID"):
+        uid = os.environ["SUDO_UID"]
+        user = os.environ.get("SUDO_USER", "")
+        env = os.environ.copy()
+        env["XDG_RUNTIME_DIR"] = f"/run/user/{uid}"
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{uid}/bus"
+        subprocess.run(["sudo", "-u", user, "-E", "notify-send", "-t", "2000", title, message], env=env)
+        return
+    subprocess.run(["notify-send", "-t", "2000", title, message])
+
+# --- Clean Virtual Device Setup (keyboard + pointer) ---
+def create_virtual_device():
+    cap = {ecodes.EV_KEY: [], ecodes.EV_REL: []}
+    for path in evdev.list_devices():
+        try:
+            dev = evdev.InputDevice(path)
+            if is_our_virtual_device(dev):
+                continue
+            c = dev.capabilities(verbose=False)
+            for ev_type in (ecodes.EV_KEY, ecodes.EV_REL):
+                if ev_type in c:
+                    for code in c[ev_type]:
+                        if code not in cap[ev_type]:
+                            cap[ev_type].append(code)
+        except Exception:
+            pass
+
+    if ecodes.EV_KEY not in cap: cap[ecodes.EV_KEY] = []
+    essential_keys = [
+        ecodes.KEY_F8, ecodes.KEY_F9, ecodes.KEY_ENTER, ecodes.KEY_ESC,
+        ecodes.KEY_SPACE, ecodes.BTN_LEFT, ecodes.BTN_RIGHT, ecodes.BTN_MIDDLE,
+        ecodes.BTN_SIDE, ecodes.BTN_EXTRA
+    ]
+    for k in essential_keys:
+        if k not in cap[ecodes.EV_KEY]:
+            cap[ecodes.EV_KEY].append(k)
+
+    if ecodes.EV_REL not in cap: cap[ecodes.EV_REL] = []
+    for r in [ecodes.REL_X, ecodes.REL_Y, ecodes.REL_WHEEL, ecodes.REL_HWHEEL]:
+        if r not in cap[ecodes.EV_REL]:
+            cap[ecodes.EV_REL].append(r)
+
+    cap = {k: v for k, v in cap.items() if v}
+    return UInput(cap, name="Generic USB Keyboard/Mouse Combo", vendor=0x046d, product=0xc52b, version=0x0111, bustype=ecodes.BUS_USB)
+
+ui = create_virtual_device()
+
+# --- Virtual Touchpad Mirror ---
+def create_virtual_touchpad_device():
+    for path in evdev.list_devices():
+        try:
+            dev = InputDevice(path)
+        except Exception:
+            continue
+        if is_our_virtual_device(dev) or classify_device(dev) != 'touchpad':
+            continue
+        try:
+            caps = dev.capabilities(verbose=False, absinfo=True)
+        except Exception:
+            continue
+
+        abs_caps = [(code, info) for code, info in caps.get(ecodes.EV_ABS, [])
+                    if code in TOUCHPAD_ABS_CODES]
+        if not abs_caps:
+            continue
+        key_caps = [c for c in caps.get(ecodes.EV_KEY, []) if c in TOUCHPAD_KEY_CODES]
+
+        try:
+            info = dev.info
+            tp = UInput(
+                {ecodes.EV_ABS: abs_caps, ecodes.EV_KEY: key_caps},
+                name=dev.name,
+                vendor=info.vendor,
+                product=info.product,
+                version=info.version,
+                bustype=info.bustype,
+                input_props=[ecodes.INPUT_PROP_BUTTONPAD],
+            )
+            return tp, dev.path
+        except Exception:
+            return None, None
+    return None, None
+
+ui_touchpad, touchpad_source_path = create_virtual_touchpad_device()
+
+# --- Virtual Touchscreen Mirror ---
+def create_virtual_touchscreen_device():
+    for path in evdev.list_devices():
+        try:
+            dev = InputDevice(path)
+        except Exception:
+            continue
+        if is_our_virtual_device(dev) or classify_device(dev) != 'touchscreen':
+            continue
+        try:
+            caps = dev.capabilities(verbose=False, absinfo=True)
+        except Exception:
+            continue
+
+        abs_caps = caps.get(ecodes.EV_ABS, [])
+        if not abs_caps:
+            continue
+        key_caps = caps.get(ecodes.EV_KEY, [])
+
+        try:
+            info = dev.info
+            ts = UInput(
+                {ecodes.EV_ABS: abs_caps, ecodes.EV_KEY: key_caps},
+                name=dev.name,
+                vendor=info.vendor,
+                product=info.product,
+                version=info.version,
+                bustype=info.bustype,
+                input_props=[ecodes.INPUT_PROP_DIRECT],
+            )
+            abs_codes = {c[0] for c in abs_caps}
+            key_codes = set(key_caps)
+            return ts, key_codes, abs_codes, dev.path
+        except Exception:
+            return None, set(), set(), None
+    return None, set(), set(), None
+
+ui_touchscreen, ts_key_codes, ts_abs_codes, touchscreen_source_path = create_virtual_touchscreen_device()
+
+# --- Virtual Gamepad Setup ---
+def create_virtual_gamepad_device():
+    for path in evdev.list_devices():
+        try:
+            dev = evdev.InputDevice(path)
+        except Exception:
+            continue
+        if is_our_virtual_device(dev) or classify_device(dev) != 'gamepad':
+            continue
+        try:
+            caps = dev.capabilities(verbose=False, absinfo=True)
+        except Exception:
+            continue
+        key_codes = caps.get(ecodes.EV_KEY, [])
+
+        cap = {}
+        gp_keys = [c for c in key_codes if isinstance(c, int)]
+        if gp_keys:
+            cap[ecodes.EV_KEY] = gp_keys
+        abs_caps = caps.get(ecodes.EV_ABS, [])
+        if abs_caps:
+            cap[ecodes.EV_ABS] = abs_caps
+
+        try:
+            info = dev.info
+            gp = UInput(
+                cap,
+                name=dev.name,
+                vendor=info.vendor,
+                product=info.product,
+                version=info.version,
+                bustype=info.bustype,
+            )
+            return gp, set(gp_keys), dev.path, dev
+        except Exception:
+            return None, set(), None, None
+    return None, set(), None, None
+
+ui_gamepad, gamepad_key_codes, gamepad_source_path, gamepad_source_dev = create_virtual_gamepad_device()
+
+# --- Accurate Routing (Uses explicit tag if present, falls back to code inspection) ---
+def route_device(e_type, e_code, kind=None):
+    if kind == 'touchscreen' and ui_touchscreen is not None:
+        return ui_touchscreen
+    if kind == 'touchpad' and ui_touchpad is not None:
+        return ui_touchpad
+    if kind == 'gamepad' and ui_gamepad is not None:
+        return ui_gamepad
+    if kind == 'mouse':
+        return ui
+
+    # Legacy fallback routing for older untagged macros
+    if ui_touchscreen is not None and ((e_type == ecodes.EV_ABS and e_code in ts_abs_codes) or (e_type == ecodes.EV_KEY and e_code in ts_key_codes)):
+        return ui_touchscreen
+    if ui_touchpad is not None and ((e_type == ecodes.EV_ABS and e_code in TOUCHPAD_ABS_CODES) or (e_type == ecodes.EV_KEY and e_code in TOUCHPAD_KEY_CODES)):
+        return ui_touchpad
+    if ui_gamepad is not None and (e_type == ecodes.EV_ABS or (e_type == ecodes.EV_KEY and e_code in gamepad_key_codes)):
+        return ui_gamepad
+    return ui
+
+# --- Playback held-input tracking ---
+playback_held = set()
+
+def release_held_playback():
+    global playback_held
+    if not playback_held:
+        return
+    touched = set()
+    for dev, e_code in list(playback_held):
+        dev.write(ecodes.EV_KEY, e_code, 0)
+        touched.add(dev)
+    for dev in touched:
+        dev.syn()
+    playback_held.clear()
+
+# --- Recording helper (Now tags hardware kind to prevent touchscreen/touchpad conflicts) ---
+def emit(e_type, e_code, e_value, event_time, kind='other'):
+    global start_time
+    if current_mode != 'RECORDING':
+        return
+    with events_lock:
+        if start_time is None:
+            start_time = event_time
+        if event_time < start_time:
+            return  # buffered from before the F8 press
+        events.append((e_type, e_code, e_value, event_time - start_time, kind))
+
+# --- Action Toggles ---
+def toggle_recording(ts=None):
+    global current_mode, events, start_time, current_macro_name, macro_duration, macro_type
+    if ts is None:
+        ts = time.time()
+    if current_mode == 'RECORD_WAIT':
+        rescan_gamepad()
+        rescan_touchpad()
+        rescan_touchscreen()
+        with events_lock:
+            events.clear()
+        start_time = ts  # the F8 press itself, so the delay before the first action is kept
+        current_mode = 'RECORDING'
+        send_notification("Macro Manager", "Recording Started")
+        print("\n>>> [RECORDING STARTED] Perform actions now... Press F8 to stop.")
+    elif current_mode == 'RECORDING':
+        current_mode = 'MENU'
+        with events_lock:
+            events.sort(key=lambda e: e[3])
+            event_count = len(events)
+            last_t = events[-1][3] if events else 0.0
+        macro_duration = max(ts - start_time, last_t) if start_time is not None else last_t
+        macro_type = 'evdev'
+        current_macro_name = "Unnamed Macro"
+        send_notification("Macro Manager", f"Stopped. {event_count} events captured.")
+        print(f"\n>>> [RECORDING STOPPED] Captured {event_count} events. Ready for F9 playback!")
+
+def toggle_playback():
+    global current_mode, playback_thread
+    if current_mode != 'PLAYING':
+        if not events:
+            send_notification("Macro Manager", "Error: No macro loaded!")
+            print("\n[ERROR] No macro loaded in memory! Record or load one first.")
+            return
+        if macro_type == 'x11':
+            send_notification("Macro Manager", "Sandbox macro: play it from the Sandbox menu")
+            print("\n[ERROR] This is a sandbox macro. Play it from [8] Sandbox Windows.")
+            return
+        # A quick stop/start used to leave the old thread asleep mid-macro, then both played.
+        if playback_thread is not None and playback_thread.is_alive():
+            playback_stop.set()
+            playback_thread.join(timeout=2)
+        playback_stop.clear()
+        current_mode = 'PLAYING'
+        if gamepad_source_dev is not None:
+            try:
+                gamepad_source_dev.grab()
+            except Exception:
+                pass
+        mode_str = "Looping" if loop_playback else "Single-Run"
+        send_notification("Macro Manager", f"Playback Started ({mode_str})")
+        print(f"\n>>> [PLAYBACK STARTED - {mode_str.upper()}] Press F9 anywhere to stop.")
+        playback_thread = threading.Thread(target=playback_loop, daemon=True)
+        playback_thread.start()
+    elif current_mode == 'PLAYING':
+        playback_stop.set()
+        current_mode = 'MENU'
+        send_notification("Macro Manager", "Playback Stopped")
+        print("\n>>> [PLAYBACK STOPPED] Press F9 anywhere to run again.")
+
+# --- Playback Loop (With Humanization & Atomic Syncs) ---
+def wait_until(target_time, stop=None):
+    """Sleep until target_time (monotonic) with ~sub-ms accuracy. False if playback was stopped."""
+    if stop is None:
+        stop = playback_stop
+    remaining = target_time - time.monotonic()
+    if remaining > 0.002:
+        if stop.wait(remaining - 0.0015):
+            return False
+    while time.monotonic() < target_time:
+        pass
+    return not stop.is_set()
+
+def playback_loop():
+    global current_mode
+    with events_lock:
+        snapshot = list(events)
+        duration = macro_duration
+    if not snapshot:
+        return
+    rel_carry = {ecodes.REL_X: 0, ecodes.REL_Y: 0}
+
+    while not playback_stop.is_set():
+        start_playback_time = time.monotonic()
+        dirty_devices = set()
+        interrupted = False
+
+        last_orig_t = 0.0
+        last_jittered_t = 0.0
+
+        for item in snapshot:
+            # Unpack backwards-compatible tuples (supports old 4-tuple and new 5-tuple macros)
+            if len(item) == 5:
+                e_type, e_code, e_value, t, kind = item
+            else:
+                e_type, e_code, e_value, t = item
+                kind = None
+
+            # 1. Time jitter on the gaps between packets (events of one packet keep one timestamp)
+            if humanize_playback:
+                if t > last_orig_t:
+                    last_jittered_t += (t - last_orig_t) * random.uniform(0.92, 1.08)
+                    last_orig_t = t
+                target_t = last_jittered_t
+            else:
+                target_t = t
+
+            if not wait_until(start_playback_time + target_t):
+                interrupted = True
+                break
+
+            if e_type == ecodes.EV_SYN and e_code == ecodes.SYN_REPORT:
+                for d in dirty_devices:
+                    d.syn()
+                dirty_devices.clear()
+                continue
+
+            dev = route_device(e_type, e_code, kind)
+            if dev is None:
+                continue
+
+            # 2. Spatial jitter on fast mouse moves; the error is carried into the next move on
+            #    that axis so the cursor doesn't wander further off every loop.
+            val = e_value
+            if humanize_playback and e_type == ecodes.EV_REL and e_code in rel_carry:
+                want = e_value + rel_carry[e_code]
+                val = want
+                if abs(e_value) > 4 and random.random() < 0.3:
+                    val = int(round(want * random.uniform(0.90, 1.10)))
+                rel_carry[e_code] = want - val
+
+            dev.write(e_type, e_code, val)
+            dirty_devices.add(dev)
+
+            if e_type == ecodes.EV_KEY:
+                if val == 1:
+                    playback_held.add((dev, e_code))
+                elif val == 0:
+                    playback_held.discard((dev, e_code))
+
+        for d in dirty_devices:
+            d.syn()
+        dirty_devices.clear()
+
+        if interrupted:
+            break
+
+        # 3. Wait out the tail: the time between the last action and the F8 that ended the
+        #    recording. Before, the next loop started ~50ms after the last event.
+        tail = max(duration - last_orig_t if humanize_playback else duration - snapshot[-1][3], 0.0)
+        end_t = (last_jittered_t if humanize_playback else snapshot[-1][3]) + tail
+        if not loop_playback:
+            if current_mode == 'PLAYING':
+                current_mode = 'MENU'
+                send_notification("Macro Manager", "Single-Run Finished")
+                print("\n>>> [PLAYBACK FINISHED] Press F9 anywhere to run again.")
+            break
+        if not wait_until(start_playback_time + max(end_t, 0.01)):
+            break
+
+    release_held_playback()
+    if gamepad_source_dev is not None:
+        try:
+            gamepad_source_dev.ungrab()
+        except Exception:
+            pass
+
+def handle_touchpad_event(event):
+    if event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
+        emit(event.type, event.code, event.value, event.timestamp(), kind='touchpad')
+        return
+    if event.type == ecodes.EV_KEY and event.code in TOUCHPAD_KEY_CODES:
+        emit(event.type, event.code, event.value, event.timestamp(), kind='touchpad')
+        return
+    if event.type == ecodes.EV_ABS and event.code in TOUCHPAD_ABS_CODES:
+        emit(event.type, event.code, event.value, event.timestamp(), kind='touchpad')
+        return
+
+# --- Hardware Input Listener ---
+def handle_event(dev, event, kind):
+    global current_mode
+
+    if event.type == ecodes.EV_KEY:
+        if event.code == ecodes.KEY_F8 and event.value == 1:
+            if current_mode in ('SB_RECORD_WAIT', 'SB_RECORDING'):
+                toggle_sandbox_recording()
+            else:
+                toggle_recording(event.timestamp())
+            return
+        elif event.code == ecodes.KEY_F9 and event.value == 1:
+            if not current_mode.startswith('SB_'):
+                toggle_playback()
+            return
+        elif event.code == ecodes.KEY_F10 and event.value == 1:
+            stop_all_sandbox_playback()
+            return
+
+    if current_mode != 'RECORDING':
+        return
+
+    if kind in ('gamepad', 'touchscreen'):
+        if event.type in (ecodes.EV_KEY, ecodes.EV_ABS, ecodes.EV_SYN):
+            emit(event.type, event.code, event.value, event.timestamp(), kind=kind)
+        return
+
+    if kind == 'touchpad':
+        handle_touchpad_event(event)
+        return
+
+    if kind == 'mouse':
+        if event.type in (ecodes.EV_KEY, ecodes.EV_REL, ecodes.EV_SYN):
+            emit(event.type, event.code, event.value, event.timestamp(), kind='mouse')
+        return
+
+    if event.type == ecodes.EV_KEY:
+        if event.code in (ecodes.KEY_F8, ecodes.KEY_F9):
+            return
+        emit(event.type, event.code, event.value, event.timestamp(), kind='other')
+    elif event.type == ecodes.EV_SYN and event.code == ecodes.SYN_REPORT:
+        emit(event.type, event.code, event.value, event.timestamp(), kind='other')
+
+monitored_paths = set()
+
+def monitor_single_device(path, dev=None):
+    if dev is None:
+        try:
+            dev = InputDevice(path)
+        except Exception:
+            return
+    try:
+        if is_our_virtual_device(dev):
+            return
+        kind = classify_device(dev)
+        for event in dev.read_loop():
+            handle_event(dev, event, kind)
+    except Exception:
+        pass
+
+def start_input_monitoring():
+    for path in evdev.list_devices():
+        monitored_paths.add(path)
+        if gamepad_source_path is not None and path == gamepad_source_path:
+            threading.Thread(target=monitor_single_device, args=(path, gamepad_source_dev), daemon=True).start()
+        else:
+            threading.Thread(target=monitor_single_device, args=(path,), daemon=True).start()
+
+def rescan_gamepad():
+    global ui_gamepad, gamepad_key_codes, gamepad_source_path, gamepad_source_dev
+    if ui_gamepad is not None:
+        if gamepad_source_path and os.path.exists(gamepad_source_path):
+            return
+        # Controller was unplugged/reconnected: rebuild the mirror for the new device
+        try:
+            ui_gamepad.close()
+        except Exception:
+            pass
+        ui_gamepad = None
+        monitored_paths.discard(gamepad_source_path)
+    gp, keys, path, src_dev = create_virtual_gamepad_device()
+    if gp is None:
+        return
+    ui_gamepad, gamepad_key_codes, gamepad_source_path, gamepad_source_dev = gp, keys, path, src_dev
+    if path not in monitored_paths:
+        monitored_paths.add(path)
+        threading.Thread(target=monitor_single_device, args=(path, src_dev), daemon=True).start()
+
+def rescan_touchpad():
+    global ui_touchpad, touchpad_source_path
+    if ui_touchpad is not None:
+        return
+    tp, path = create_virtual_touchpad_device()
+    if tp is None:
+        return
+    ui_touchpad, touchpad_source_path = tp, path
+    if path not in monitored_paths:
+        monitored_paths.add(path)
+        threading.Thread(target=monitor_single_device, args=(path,), daemon=True).start()
+
+def rescan_touchscreen():
+    global ui_touchscreen, ts_key_codes, ts_abs_codes, touchscreen_source_path
+    if ui_touchscreen is not None:
+        return
+    ts, keys, abs_codes, path = create_virtual_touchscreen_device()
+    if ts is None:
+        return
+    ui_touchscreen, ts_key_codes, ts_abs_codes, touchscreen_source_path = ts, keys, abs_codes, path
+    if path not in monitored_paths:
+        monitored_paths.add(path)
+        threading.Thread(target=monitor_single_device, args=(path,), daemon=True).start()
+
+# --- File Management ---
+def save_active_macro():
+    global current_macro_name
+    if not events:
+        print("\n[ERROR] No active macro in memory to save! Record or load one first.")
+        return
+    SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    name = clean_input("\nEnter a name for this macro (e.g., farming_loop): ").strip()
+    if not name:
+        print("[ABORTED] Save cancelled.")
+        return
+    if not name.endswith(".json"):
+        name += ".json"
+
+    file_path = SAVE_DIR / name
+    with events_lock:
+        snapshot = list(events)
+    with open(file_path, 'w') as f:
+        json.dump({"version": 2, "type": macro_type, "duration": macro_duration,
+                   "events": snapshot}, f, indent=1)
+    current_macro_name = file_path.stem
+    print(f"[SUCCESS] Saved {len(snapshot)} events to: {file_path}")
+
+def load_macro_from_file():
+    global events, current_macro_name, macro_duration, macro_type
+    SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    files = sorted(list(SAVE_DIR.glob("*.json")))
+
+    if not files:
+        print(f"\n[INFO] No saved macros found in {SAVE_DIR}")
+        return False
+
+    print("\n--- Saved Macros ---")
+    for i, file_path in enumerate(files, 1):
+        print(f"[{i}] {file_path.stem}")
+    print("[0] Cancel")
+
+    try:
+        choice = int(clean_input("\nSelect a macro number to load: ").strip())
+        if not 1 <= choice <= len(files):
+            return False
+        selected_file = files[choice - 1]
+        with open(selected_file, 'r') as f:
+            data = json.load(f)
+        mtype = 'evdev'
+        if isinstance(data, dict):
+            loaded = data.get("events", [])
+            duration = float(data.get("duration", 0.0))
+            mtype = data.get("type", "evdev")
+        else:
+            # Old format (bare event list): no recorded tail, keep the old ~50ms loop gap
+            loaded = data
+            duration = 0.0
+        # evdev events keep their time at index 3, sandbox events at index 0
+        last_t = (loaded[-1][0] if mtype == 'x11' else loaded[-1][3]) if loaded else 0.0
+        if duration < last_t:
+            duration = last_t + 0.05
+        with events_lock:
+            events = loaded
+            macro_duration = duration
+            macro_type = mtype
+        current_macro_name = selected_file.stem
+        kind_str = " [sandbox macro]" if mtype == 'x11' else ""
+        print(f"[SUCCESS] Loaded '{current_macro_name}' ({len(loaded)} events){kind_str}.")
+        return True
+    except (ValueError, IndexError, Exception) as e:
+        print(f"[ERROR] Failed to load macro: {e}")
+        return False
+
+# --- Sandbox Windows (macro bound to a window that keeps running while you're elsewhere) ---
+# A sandbox is a rootful Xwayland: one niri window with its own X display (:51, :52, ...).
+# Apps started in it are X11 clients of that display only. Macros are recorded with the X
+# RECORD extension and played with XTEST on that display, so they land at the exact recorded
+# coordinates no matter which niri window is focused or where your real cursor is.
+SANDBOX_STATE = Path.home() / ".local" / "state" / "macroman" / "sandboxes.json"
+SANDBOX_FIRST_DISPLAY = 51
+SANDBOX_X11_ENV = {
+    "SDL_VIDEODRIVER": "x11", "GDK_BACKEND": "x11", "QT_QPA_PLATFORM": "xcb",
+    "MOZ_ENABLE_WAYLAND": "0", "PROTON_ENABLE_WAYLAND": "0",
+    "ELECTRON_OZONE_PLATFORM_HINT": "x11",
+}
+# X keycode = evdev code + 8. Hotkeys are left out of sandbox recordings.
+SANDBOX_HOTKEYS = {ecodes.KEY_F8 + 8, ecodes.KEY_F9 + 8, ecodes.KEY_F10 + 8}
+
+sandboxes = {}          # display number -> dict
+sb_record_target = None
+sb_recording = None     # active recording state
+
+def sb_alive(sb):
+    proc = sb.get("proc")
+    if proc is not None:
+        return proc.poll() is None
+    try:
+        os.kill(sb["pid"], 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return Path(f"/tmp/.X11-unix/X{sb['num']}").exists()
+
+def save_sandbox_state():
+    SANDBOX_STATE.parent.mkdir(parents=True, exist_ok=True)
+    data = [{k: sb[k] for k in ("num", "pid", "size", "cmd", "app_pid")} for sb in sandboxes.values()]
+    try:
+        with open(SANDBOX_STATE, "w") as f:
+            json.dump(data, f, indent=1)
+    except Exception:
+        pass
+
+def load_sandbox_state():
+    """Re-attach to sandboxes left running by an earlier MacroMan session."""
+    try:
+        with open(SANDBOX_STATE) as f:
+            data = json.load(f)
+    except Exception:
+        return
+    for d in data:
+        sb = dict(d, proc=None, stop=threading.Event(), thread=None, playing=None)
+        if sb_alive(sb):
+            sandboxes[sb["num"]] = sb
+    save_sandbox_state()
+
+def prune_sandboxes():
+    dead = [n for n, sb in sandboxes.items() if not sb_alive(sb)]
+    for n in dead:
+        sandboxes[n]["stop"].set()
+        del sandboxes[n]
+    if dead:
+        save_sandbox_state()
+
+def x_open(num, timeout=0.0):
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            return xdisplay.Display(f":{num}")
+        except Exception:
+            if time.monotonic() >= end:
+                return None
+            time.sleep(0.1)
+
+def sandbox_launch_env(num):
+    env = os.environ.copy()
+    env.pop("WAYLAND_DISPLAY", None)
+    env["DISPLAY"] = f":{num}"
+    env.update(SANDBOX_X11_ENV)
+    return env
+
+def launch_sandbox():
+    size = clean_input("\nSandbox size [1280x720]: ").strip().lower() or "1280x720"
+    try:
+        w, h = (int(v) for v in size.split("x"))
+    except ValueError:
+        print("[ERROR] Size must look like 1280x720.")
+        return
+    cmd = clean_input("Command to run inside (blank = empty sandbox for Steam/Lutris): ").strip()
+
+    num = SANDBOX_FIRST_DISPLAY
+    while Path(f"/tmp/.X11-unix/X{num}").exists() or Path(f"/tmp/.X{num}-lock").exists():
+        num += 1
+    # own session: the sandbox and its game survive MacroMan closing
+    proc = subprocess.Popen(
+        ["Xwayland", f":{num}", "-geometry", f"{w}x{h}", "-decorate", "-noreset"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    d = x_open(num, timeout=8)
+    if d is None:
+        proc.terminate()
+        print("[ERROR] Xwayland sandbox did not start.")
+        return
+    d.close()
+
+    app_pid = None
+    if cmd:
+        app = subprocess.Popen(["sh", "-c", cmd], env=sandbox_launch_env(num),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True)
+        app_pid = app.pid
+    sandboxes[num] = {"num": num, "pid": proc.pid, "size": [w, h], "cmd": cmd, "app_pid": app_pid,
+                      "proc": proc, "stop": threading.Event(), "thread": None, "playing": None}
+    save_sandbox_state()
+    send_notification("Macro Manager", f"Sandbox :{num} opened")
+    print(f"\n[SUCCESS] Sandbox :{num} ({w}x{h}) is open.")
+    print("  Steam launch options to start a game in it:")
+    print(f"    DISPLAY=:{num} WAYLAND_DISPLAY= PROTON_ENABLE_WAYLAND=0 SDL_VIDEODRIVER=x11 %command%")
+    print(f"  Anything else:  DISPLAY=:{num} WAYLAND_DISPLAY= <command>")
+
+def pick_sandbox(prompt="Select a sandbox"):
+    prune_sandboxes()
+    if not sandboxes:
+        print("\n[INFO] No sandboxes open. Launch one first.")
+        return None
+    nums = sorted(sandboxes)
+    if len(nums) == 1:
+        return sandboxes[nums[0]]
+    for i, n in enumerate(nums, 1):
+        print(f"[{i}] :{n}")
+    try:
+        c = int(clean_input(f"{prompt} (0 to cancel): ").strip())
+    except ValueError:
+        return None
+    return sandboxes[nums[c - 1]] if 1 <= c <= len(nums) else None
+
+# Recording: RECORD needs two connections, one blocking on the data stream, one to stop it.
+def sb_record_thread(rec):
+    def callback(reply):
+        if reply.category != record.FromServer or reply.client_swapped:
+            return
+        if not len(reply.data) or reply.data[0] < 2:
+            return
+        data = reply.data
+        while len(data):
+            ev, data = rq.EventField(None).parse_binary_value(data, rec["data"].display, None, None)
+            now = time.monotonic()
+            server_t = ev.time / 1000.0
+            if rec["offset"] is None:
+                rec["offset"] = now - server_t   # map X server time onto our clock once
+            t = max(server_t + rec["offset"] - rec["start"], 0.0)
+            if ev.type == X.MotionNotify:
+                rec["events"].append([t, "m", ev.root_x, ev.root_y])
+            elif ev.type in (X.ButtonPress, X.ButtonRelease):
+                rec["events"].append([t, "b", ev.detail, 1 if ev.type == X.ButtonPress else 0])
+            elif ev.type in (X.KeyPress, X.KeyRelease):
+                if ev.detail in SANDBOX_HOTKEYS:
+                    continue
+                rec["events"].append([t, "k", ev.detail, 1 if ev.type == X.KeyPress else 0])
+    try:
+        rec["data"].record_enable_context(rec["ctx"], callback)
+        rec["data"].record_free_context(rec["ctx"])
+    except Exception:
+        pass
+
+def toggle_sandbox_recording():
+    global current_mode, sb_recording, events, macro_duration, macro_type, current_macro_name
+    if current_mode == 'SB_RECORD_WAIT':
+        sb = sb_record_target
+        ctrl, data = x_open(sb["num"]), x_open(sb["num"])
+        if ctrl is None or data is None or not ctrl.has_extension("RECORD"):
+            current_mode = 'MENU'
+            send_notification("Macro Manager", f"Sandbox :{sb['num']} can't be recorded")
+            print("\n[ERROR] Could not attach the recorder to the sandbox.")
+            return
+        ctx = ctrl.record_create_context(0, [record.AllClients], [{
+            'core_requests': (0, 0), 'core_replies': (0, 0),
+            'ext_requests': (0, 0, 0, 0), 'ext_replies': (0, 0, 0, 0),
+            'delivered_events': (0, 0),
+            'device_events': (X.KeyPress, X.MotionNotify),
+            'errors': (0, 0), 'client_started': False, 'client_died': False,
+        }])
+        ctrl.sync()   # the context must exist on the server before the data connection enables it
+        sb_recording = {"sb": sb, "ctrl": ctrl, "data": data, "ctx": ctx, "events": [],
+                        "start": time.monotonic(), "offset": None}
+        threading.Thread(target=sb_record_thread, args=(sb_recording,), daemon=True).start()
+        current_mode = 'SB_RECORDING'
+        send_notification("Macro Manager", f"Recording sandbox :{sb['num']}")
+        print(f"\n>>> [RECORDING SANDBOX :{sb['num']}] Act inside the sandbox window... F8 to stop.")
+    elif current_mode == 'SB_RECORDING':
+        rec = sb_recording
+        stop_t = time.monotonic()
+        try:
+            rec["ctrl"].record_disable_context(rec["ctx"])
+            rec["ctrl"].flush()
+        except Exception:
+            pass
+        time.sleep(0.2)   # let the last batch arrive
+        try:
+            rec["ctrl"].close()
+        except Exception:
+            pass
+        evs = sorted(rec["events"], key=lambda e: e[0])
+        with events_lock:
+            events = evs
+            macro_duration = max(stop_t - rec["start"], evs[-1][0] if evs else 0.0)
+            macro_type = 'x11'
+        current_macro_name = "Unnamed Sandbox Macro"
+        sb_recording = None
+        current_mode = 'MENU'
+        send_notification("Macro Manager", f"Sandbox recording stopped. {len(evs)} events.")
+        print(f"\n>>> [SANDBOX RECORDING STOPPED] Captured {len(evs)} events.")
+
+def sb_play_loop(sb, evs, duration, loop, name):
+    stop = sb["stop"]
+    d = x_open(sb["num"])
+    if d is None:
+        sb["playing"] = None
+        return
+    held = set()   # (release event type, button/keycode) still down, released on stop
+    try:
+        while not stop.is_set():
+            t0 = time.monotonic()
+            last_orig = last_jit = 0.0
+            for t, kind, a, b in evs:
+                if humanize_playback:
+                    if t > last_orig:
+                        last_jit += (t - last_orig) * random.uniform(0.92, 1.08)
+                        last_orig = t
+                    target = last_jit
+                else:
+                    target = t
+                if not wait_until(t0 + target, stop):
+                    break
+                if kind == "m":
+                    xtest.fake_input(d, X.MotionNotify, x=a, y=b)
+                else:
+                    press, release = (X.ButtonPress, X.ButtonRelease) if kind == "b" else (X.KeyPress, X.KeyRelease)
+                    xtest.fake_input(d, press if b else release, a)
+                    if b:
+                        held.add((release, a))
+                    else:
+                        held.discard((release, a))
+                d.flush()
+            if stop.is_set() or not loop:
+                break
+            end_t = (last_jit if humanize_playback else (evs[-1][0] if evs else 0.0))
+            end_t += max(duration - (evs[-1][0] if evs else 0.0), 0.0)
+            if not wait_until(t0 + max(end_t, 0.01), stop):
+                break
+    except Exception:
+        send_notification("Macro Manager", f"Sandbox :{sb['num']} playback ended (window closed?)")
+    finally:
+        try:
+            for ev_type, detail in held:
+                xtest.fake_input(d, ev_type, detail)
+            d.flush()
+            d.close()
+        except Exception:
+            pass
+        sb["playing"] = None
+    if not stop.is_set() and not loop:
+        send_notification("Macro Manager", f"Sandbox :{sb['num']}: '{name}' finished")
+
+def play_in_sandbox():
+    if not events:
+        print("\n[ERROR] No macro loaded. Record one in a sandbox or load a sandbox macro.")
+        return
+    if macro_type != 'x11':
+        print("\n[ERROR] The active macro is a whole-desktop macro. Sandboxes need a macro recorded")
+        print("        in a sandbox (option [2] here), because they replay exact X coordinates.")
+        return
+    sb = pick_sandbox("Play in which sandbox")
+    if sb is None:
+        return
+    stop_sandbox_playback(sb)
+    with events_lock:
+        evs = [list(e) for e in events]
+        duration = macro_duration
+    sb["stop"] = threading.Event()
+    sb["playing"] = current_macro_name
+    sb["thread"] = threading.Thread(target=sb_play_loop,
+                                    args=(sb, evs, duration, loop_playback, current_macro_name),
+                                    daemon=True)
+    sb["thread"].start()
+    mode_str = "looping" if loop_playback else "single run"
+    send_notification("Macro Manager", f"Sandbox :{sb['num']}: playing '{current_macro_name}'")
+    print(f"\n>>> [SANDBOX :{sb['num']} PLAYING - {mode_str}] Use other windows freely. F10 stops all sandboxes.")
+
+def stop_sandbox_playback(sb):
+    sb["stop"].set()
+    th = sb.get("thread")
+    if th is not None and th.is_alive():
+        th.join(timeout=2)
+    sb["thread"] = None
+    sb["playing"] = None
+
+def stop_all_sandbox_playback():
+    playing = [sb for sb in sandboxes.values() if sb.get("playing")]
+    for sb in playing:
+        sb["stop"].set()
+    if playing:
+        send_notification("Macro Manager", f"Stopped {len(playing)} sandbox macro(s)")
+        print(f"\n>>> [F10] Stopped playback in {len(playing)} sandbox(es).")
+
+def close_sandbox(sb):
+    stop_sandbox_playback(sb)
+    for pid in (sb.get("app_pid"), sb.get("pid")):
+        if not pid:
+            continue
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except Exception:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except Exception:
+                pass
+    sandboxes.pop(sb["num"], None)
+    save_sandbox_state()
+    print(f"[CLOSED] Sandbox :{sb['num']}")
+
+def sandbox_menu():
+    global current_mode, sb_record_target
+    if not HAVE_XLIB:
+        print("\n[ERROR] Sandbox mode needs python-xlib (pacman -S python-xlib).")
+        return
+    if os.geteuid() == 0:
+        print("\n[ERROR] Sandbox mode must run as your user, not root.")
+        return
+    while True:
+        prune_sandboxes()
+        print("\n==========================================")
+        print("            Sandbox Windows              ")
+        print("==========================================")
+        if not sandboxes:
+            print(" (none open)")
+        for n in sorted(sandboxes):
+            sb = sandboxes[n]
+            state = f"PLAYING '{sb['playing']}'" if sb.get("playing") else "idle"
+            print(f" :{n}  {sb['size'][0]}x{sb['size'][1]}  {state}  {sb['cmd'] or '(empty)'}")
+        print("------------------------------------------")
+        print("[1] Launch a New Sandbox")
+        print("[2] Record a Macro in a Sandbox (F8 start/stop)")
+        print(f"[3] Play Active Macro in a Sandbox [{current_macro_name}]")
+        print("[4] Stop Playback in a Sandbox (F10 = stop all)")
+        print("[5] Close a Sandbox (closes the apps inside)")
+        print("[0] Back")
+        c = clean_input("\nSelect an option: ").strip()
+        if c == '1':
+            launch_sandbox()
+        elif c == '2':
+            sb = pick_sandbox("Record in which sandbox")
+            if sb is None:
+                continue
+            if sb.get("playing"):
+                stop_sandbox_playback(sb)
+            sb_record_target = sb
+            current_mode = 'SB_RECORD_WAIT'
+            print(f"\n>>> Press [F8] to START recording sandbox :{sb['num']}, F8 again to stop.")
+            print("    Only input inside the sandbox window is recorded.")
+            while current_mode in ('SB_RECORD_WAIT', 'SB_RECORDING'):
+                time.sleep(0.1)
+        elif c == '3':
+            play_in_sandbox()
+        elif c == '4':
+            sb = pick_sandbox("Stop which sandbox")
+            if sb is not None:
+                stop_sandbox_playback(sb)
+                print(f"[STOPPED] Sandbox :{sb['num']}")
+        elif c == '5':
+            sb = pick_sandbox("Close which sandbox")
+            if sb is not None and clean_input(f"Close :{sb['num']} and everything in it? [y/N]: ").strip().lower() == 'y':
+                close_sandbox(sb)
+        elif c == '0':
+            return
+
+# --- Script & Device Info Menu ---
+def show_device_info():
+    print("\n==========================================")
+    print("         Script & Device Info             ")
+    print("==========================================")
+    is_root = (os.geteuid() == 0)
+    print(f"Privileges     : {'root' if is_root else f'uid={os.geteuid()} (not root)'}")
+    if not is_root:
+        try:
+            import grp
+            groups = [g.gr_name for g in grp.getgrall() if os.environ.get("USER", "") in g.gr_mem]
+            if "input" not in groups:
+                print("  [WARN] Not in 'input' group! Reading /dev/input/event* will fail.")
+        except Exception:
+            pass
+    
+    print(f"Playback Mode  : {'LOOPING' if loop_playback else 'SINGLE-RUN'}")
+    print(f"Humanization   : {'ENABLED (Time & Spatial Jitter)' if humanize_playback else 'DISABLED (Exact Mirror)'}")
+    print("\n--- Mirrored & Virtual Devices ---")
+    print(f"Virtual Combo  : Active ({ui.name if ui else 'None'})")
+    if ui_touchscreen:
+        print(f"Touchscreen    : Active (Source: {touchscreen_source_path})")
+    else:
+        print("Touchscreen    : None detected")
+    if ui_touchpad:
+        print(f"Touchpad Mirror: Active (Source: {touchpad_source_path})")
+    else:
+        print("Touchpad Mirror: None detected")
+    if ui_gamepad:
+        print(f"Gamepad Mirror : Active (Source: {gamepad_source_path})")
+    else:
+        print("Gamepad Mirror : None detected")
+    print("==========================================")
+    clean_input("\nPress [ENTER] to return to the menu...")
+
+# --- Start Background Monitors ---
+start_input_monitoring()
+if HAVE_XLIB:
+    load_sandbox_state()
+
+# --- Main Application Loop ---
+try:
+    while True:
+        if current_mode != 'PLAYING':
+            mode_display = "LOOPING" if loop_playback else "SINGLE-RUN"
+            human_display = "ON" if humanize_playback else "OFF"
+            print("\n==========================================")
+            print(f" Macro Manager | Active: [{current_macro_name}]")
+            print(f" Mode: [{mode_display}] | Humanize: [{human_display}]")
+            print(" Hotkeys: F8 Record / F9 Play / F10 Stop sandboxes")
+            if sandboxes:
+                n_play = sum(1 for sb in sandboxes.values() if sb.get("playing"))
+                print(f" Sandboxes: {len(sandboxes)} open, {n_play} playing")
+            print("==========================================")
+            print("[1] Record a New Macro")
+            print("[2] Load an Existing Macro")
+            print("[3] Save Active Macro")
+            print("[4] Delete a Saved Macro")
+            print(f"[5] Toggle Playback Mode (Switch to {'Single-Run' if loop_playback else 'Looping'})")
+            print(f"[6] Toggle Humanization Randomness (currently {human_display})")
+            print("[7] Script & Device Info")
+            print("[8] Sandbox Windows (macro keeps running in a window)")
+            print("[9] Exit")
+
+            choice = clean_input("\nSelect an option (1-9): ").strip()
+
+            if choice == '1':
+                current_mode = 'RECORD_WAIT'
+                print("\n>>> Switch to your target app and press [F8] to START recording.")
+                while current_mode in ('RECORD_WAIT', 'RECORDING'):
+                    time.sleep(0.1)
+
+            elif choice == '2':
+                load_macro_from_file()
+
+            elif choice == '3':
+                save_active_macro()
+
+            elif choice == '4':
+                SAVE_DIR.mkdir(parents=True, exist_ok=True)
+                files = sorted(list(SAVE_DIR.glob("*.json")))
+                if not files:
+                    print("\n[INFO] No saved macros to delete.")
+                    continue
+                print("\n--- Delete Macro ---")
+                for i, f in enumerate(files, 1):
+                    print(f"[{i}] {f.stem}")
+                try:
+                    del_idx = int(clean_input("Enter number to DELETE (0 to cancel): ").strip())
+                    if 1 <= del_idx <= len(files):
+                        os.remove(files[del_idx - 1])
+                        print(f"[DELETED] {files[del_idx - 1].name}")
+                except ValueError:
+                    pass
+
+            elif choice == '5':
+                loop_playback = not loop_playback
+                print(f"\n[INFO] Playback mode switched to: {'LOOPING' if loop_playback else 'SINGLE-RUN'}")
+
+            elif choice == '6':
+                humanize_playback = not humanize_playback
+                save_config()
+                print(f"\n[INFO] Humanization Randomness switched to: {'ON' if humanize_playback else 'OFF'}")
+
+            elif choice == '7':
+                rescan_gamepad()
+                rescan_touchpad()
+                rescan_touchscreen()
+                show_device_info()
+
+            elif choice == '8':
+                sandbox_menu()
+
+            elif choice == '9':
+                break
+        else:
+            time.sleep(0.5)
+
+except KeyboardInterrupt:
+    pass
+finally:
+    playback_stop.set()
+    release_held_playback()
+    if gamepad_source_dev is not None:
+        try:
+            gamepad_source_dev.ungrab()
+        except Exception:
+            pass
+    if sandboxes:
+        print(f"\n[INFO] {len(sandboxes)} sandbox window(s) stay open; their macros stopped.")
+        print("       Reopen MacroMan and use [8] to play again or close them.")
+    print("\nExiting Macro Manager. Goodbye!")
+    os._exit(0)

@@ -1,0 +1,418 @@
+#!/usr/bin/python3 -I
+"""`niri msg ...` for the Umbriel session.
+
+Quickshell and the scripts talk to the compositor with `niri msg`. Umbriel's config puts this
+directory first in PATH, so in that session they reach this file, which asks Umbriel instead and
+answers in niri's format. Without a running Umbriel it hands over to the real /usr/bin/niri.
+
+Covers what this setup uses: outputs, workspaces, windows, focused-window, focused-output, layers,
+event-stream, output X mode|custom-mode|scale|on|off, and the actions in ACTIONS + act().
+Umbriel's window ids are 32 hex digits, niri's are numbers: num() keeps the first 52 bits (exact in
+JavaScript), wid() finds the window again.
+"""
+import json
+import os
+import socket
+import sys
+import time
+
+RUN = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def find_socket():
+    s = os.environ.get("UMBRIEL_SOCKET")
+    if s and os.path.exists(s):
+        return s
+    s = f"{RUN}/umbriel-{os.environ.get('WAYLAND_DISPLAY', '')}.sock"
+    return s if os.path.exists(s) else None
+
+
+SOCK = find_socket()
+
+
+def die(msg):
+    print(f"niri (umbriel): {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def connect(req):
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(SOCK)
+    s.sendall(json.dumps(req).encode() + b"\n")
+    return s.makefile("r", encoding="utf-8")
+
+
+def ask(cmd, **kw):
+    with connect({"cmd": cmd, **kw}) as f:
+        r = json.loads(f.readline() or '{"err": "no reply"}')
+    if isinstance(r, dict) and "err" in r:
+        raise RuntimeError(r["err"])
+    return r["ok"] if isinstance(r, dict) and "ok" in r else r
+
+
+def do(action, **kw):
+    return ask("action", action=action, **kw)
+
+
+def query(cmd):
+    try:
+        return ask(cmd)
+    except RuntimeError:
+        return None            # e.g. "no focused window"
+
+
+# ── ids ──────────────────────────────────────────────────────────────────
+def num(hexid):
+    return int(hexid[:13], 16) if hexid else None
+
+
+def ws_num(wsid):
+    return int(wsid.rsplit("-", 1)[1]) if wsid else None
+
+
+def wid(n):
+    for w in query("windows") or []:
+        if num(w["id"]) == int(n):
+            return w["id"]
+    die(f"no window {n}")
+
+
+# ── Umbriel's objects in niri's shape ────────────────────────────────────
+def custom_file(name):
+    return f"{RUN}/umbriel-custom-mode-{name}"
+
+
+def output(o):
+    modes = [{"width": m["width"], "height": m["height"], "refresh_rate": m["refresh_mhz"],
+              "is_preferred": m["preferred"]} for m in o["modes"]]
+    cur = next((i for i, m in enumerate(o["modes"]) if m["current"]), None)
+    size, pos, ps = o["logical_size"], o["position"], o["physical_size"]
+    on = o["enabled"] and o["powered"]
+    return {"name": o["name"], "make": o["make"], "model": o["model"], "serial": o["serial"] or None,
+            "physical_size": [ps["width_mm"], ps["height_mm"]] if ps else None,
+            "modes": modes, "current_mode": cur if on else None,
+            "is_custom_mode": os.path.exists(custom_file(o["name"])),
+            "vrr_supported": o["adaptive_sync"] is not None, "vrr_enabled": bool(o["adaptive_sync"]),
+            "logical": {"x": pos["x"], "y": pos["y"], "width": size["width"], "height": size["height"],
+                        "scale": o["scale"], "transform": o["transform"].capitalize()} if on else None}
+
+
+def workspace(w):
+    return {"id": ws_num(w["id"]), "idx": w["index"], "name": w["name"] if w["named"] else None,
+            "output": w["output"], "is_urgent": w["urgent"], "is_active": w["active"],
+            "is_focused": w["focused"], "active_window_id": num(w["focused_window"])}
+
+
+def window(w, areas):
+    a = areas.get(w["output"]) or {"x": 0, "y": 0}
+    tiled = not w["floating"] and w["column"] >= 0
+    return {"id": num(w["id"]), "title": w["title"], "app_id": w["app_id"], "pid": w["pid"],
+            "workspace_id": ws_num(w["workspace"]), "is_focused": w["active"],
+            "is_floating": w["floating"], "is_urgent": w["urgent"],
+            "layout": {"pos_in_scrolling_layout": [w["column"] + 1, w["row"] + 1] if tiled else None,
+                       "tile_size": [w["w"], w["h"]], "window_size": [w["w"], w["h"]],
+                       "tile_pos_in_workspace_view": [w["x"] - a["x"], w["y"] - a["y"]] if w["floating"] else None,
+                       "window_offset_in_tile": [0.0, 0.0]}}
+
+
+def layer(l):
+    return {"namespace": l["namespace"], "output": l["output"], "layer": l["layer"].capitalize(),
+            "keyboard_interactivity": {"none": "None", "exclusive": "Exclusive"}.get(l["keyboard_interactivity"], "OnDemand")}
+
+
+def areas(outs=None):
+    return {o["name"]: o["usable_area"] for o in (outs if outs is not None else ask("outputs"))}
+
+
+def show(what, as_json):
+    if what == "outputs":
+        outs = [output(o) for o in ask("outputs")]
+        if as_json:
+            print(json.dumps({o["name"]: o for o in outs}))
+        for o in outs if not as_json else []:
+            m = o["modes"][o["current_mode"]] if o["current_mode"] is not None else None
+            print(f'Output "{o["make"]} {o["model"]} {o["serial"]}" ({o["name"]})')
+            print(f'  Current mode: {m["width"]}x{m["height"]} @ {m["refresh_rate"] / 1000:.3f} Hz' if m else "  Disabled")
+        return
+    if what == "layers":
+        rows = [layer(l) for l in ask("layers") if l["mapped"]]
+        if not as_json:
+            for l in rows:
+                print(f'  {l["layer"]} on {l["output"]}:\n    Surface:\n      Namespace: "{l["namespace"]}"')
+            return
+    elif what == "workspaces":
+        rows = [workspace(w) for w in ask("workspaces")]
+    elif what == "windows":
+        a = areas()
+        rows = [window(w, a) for w in ask("windows")]
+    elif what == "focused-window":
+        a = areas()
+        rows = next((window(w, a) for w in ask("windows") if w["active"]), None)
+    elif what == "focused-output":
+        rows = next((output(o) for o in ask("outputs") if o["focused"]), None)
+    else:
+        die(f"'{what}' is not translated")
+    print(json.dumps(rows) if as_json else json.dumps(rows, indent=2))
+
+
+# ── events ───────────────────────────────────────────────────────────────
+def event_stream():
+    def emit(name, **data):
+        print(json.dumps({name: data}), flush=True)
+
+    # outputs only feed the usable areas; their full list is not a niri event
+    area, wins, focus, raw = areas(), None, None, []
+    f = connect({"cmd": "subscribe", "events": ["workspaces", "windows", "outputs"]})
+    for line in f:
+        ev = json.loads(line)
+        kind, data = ev.get("event"), ev.get("data")
+        if kind == "workspaces":
+            emit("WorkspacesChanged", workspaces=[workspace(w) for w in data])
+            continue
+        if kind == "outputs":
+            new = areas(data)
+            if new == area:
+                continue
+            area = new
+        elif kind == "windows":
+            raw = data
+        else:
+            continue
+        if wins is None and kind != "windows":
+            continue
+        now = {w["id"]: w for w in (window(w, area) for w in raw)}
+        nfocus = next((i for i, w in now.items() if w["is_focused"]), None)
+        if wins is None:
+            emit("WindowsChanged", windows=list(now.values()))
+        else:
+            for i in wins.keys() - now.keys():
+                emit("WindowClosed", id=i)
+            moved = []
+            for i, w in now.items():
+                old = wins.get(i)
+                if old is None or any(old[k] != w[k] for k in w if k not in ("layout", "is_focused")):
+                    emit("WindowOpenedOrChanged", window=w)
+                elif old["layout"] != w["layout"]:
+                    moved.append([i, w["layout"]])
+            if moved:
+                emit("WindowLayoutsChanged", changes=moved)
+            if nfocus != focus:
+                emit("WindowFocusChanged", id=nfocus)
+        wins, focus = now, nfocus
+
+
+# ── actions ──────────────────────────────────────────────────────────────
+ACTIONS = {
+    "focus-column-left": "window-focus-left", "focus-column-right": "window-focus-right",
+    "focus-window-down": "window-focus-down", "focus-window-up": "window-focus-up",
+    "focus-column-first": "column-focus-first", "focus-column-last": "column-focus-last",
+    "focus-workspace-up": "workspace-previous", "focus-workspace-down": "workspace-next",
+    "focus-workspace-previous": "workspace-focus-last",
+    "focus-monitor-left": "output-focus-left", "focus-monitor-right": "output-focus-right",
+    "focus-monitor-up": "output-focus-up", "focus-monitor-down": "output-focus-down",
+    "move-column-left": "column-move-left", "move-column-right": "column-move-right",
+    "move-window-up": "window-move-up", "move-window-down": "window-move-down",
+    "move-column-to-workspace-up": "column-move-to-workspace-previous",
+    "move-column-to-workspace-down": "column-move-to-workspace-next",
+    "move-column-to-monitor-left": "column-move-to-output-left",
+    "move-column-to-monitor-right": "column-move-to-output-right",
+    "move-column-to-monitor-up": "column-move-to-output-up",
+    "move-column-to-monitor-down": "column-move-to-output-down",
+    "consume-or-expel-window-left": "window-consume-or-expel-left",
+    "consume-or-expel-window-right": "window-consume-or-expel-right",
+    "maximize-column": "window-toggle-maximize", "fullscreen-window": "window-toggle-fullscreen",
+    "center-column": "column-center", "center-visible-columns": "column-center",
+    "toggle-column-tabbed-display": "column-toggle-tabbed",
+    "switch-focus-between-floating-and-tiling": "window-focus-switch-floating",
+    "toggle-overview": "overview-toggle", "open-overview": "overview-open", "close-overview": "overview-close",
+    "power-off-monitors": "dpms-off", "power-on-monitors": "dpms-on",
+    "load-config-file": "config-reload", "show-hotkey-overlay": "cheatsheet-toggle",
+    "toggle-keyboard-shortcuts-inhibit": "shortcuts-inhibit-toggle",
+}
+
+
+def options(args):
+    """niri's `--id 5 -x 3 foo` -> ({"id": "5", "x": "3"}, ["foo"])"""
+    opts, rest, i = {}, [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            continue
+        if a.startswith("--") or a in ("-x", "-y", "-d"):
+            k, eq, v = a.lstrip("-").partition("=")
+            if eq:
+                opts[k] = v
+            elif i + 1 < len(args) and k not in ("skip-confirmation",):
+                i += 1
+                opts[k] = args[i]
+            else:
+                opts[k] = True
+        else:
+            rest.append(a)
+        i += 1
+    return opts, rest
+
+
+def focused():
+    return next((w for w in ask("windows") if w["active"]), None)
+
+
+def with_focus(window_id, fn):
+    """Run fn with that window focused, then focus the previous one again (some Umbriel actions only
+    take the focused window)."""
+    before = focused()
+    if before and before["id"] == window_id:
+        fn()
+        return
+    do("window-focus", window=window_id)
+    fn()
+    if before:
+        do("window-focus", window=before["id"])
+
+
+def extent(axis, value):
+    v = float(value.rstrip("%")) / 100
+    if not value.endswith("%"):                      # pixels -> fraction of the screen's usable area
+        w = focused()
+        v = float(value) / areas()[w["output"]]["width" if axis == "primary" else "height"] if w else 0
+    if value[0] in "+-":
+        do(f"window-modify-{axis}-extent", delta=max(-0.9, min(0.9, v)))
+    else:
+        do(f"window-set-{axis}-extent", fraction=max(0.1, min(1.0, v)))
+
+
+def column_mates(w):
+    return [x for x in ask("windows") if x["workspace"] == w["workspace"] and x["column"] == w["column"]
+            and not x["floating"]]
+
+
+def act(name, args):
+    opts, rest = options(args)
+    window_id = opts.get("id") or opts.get("window-id")
+    target = {"window": wid(window_id)} if window_id else {}
+
+    if name in ACTIONS:
+        return do(ACTIONS[name])
+    if name == "close-window":
+        return do("window-close", **target)
+    if name == "focus-window":
+        return do("window-focus", **target)
+    if name == "toggle-window-floating":
+        return do("window-toggle-floating", **target)
+    if name == "center-window":
+        return do("window-move-to", anchor="center", x=0, y=0, **target)
+    if name == "move-floating-window":
+        return do("window-move-to", anchor="top_left", x=int(float(opts["x"])), y=int(float(opts["y"])), **target)
+    if name == "quit":
+        return do("session-quit", skip_confirmation="skip-confirmation" in opts)
+    if name == "spawn":
+        import shlex
+        return do("spawn", command=shlex.join(args[1:] if args[:1] == ["--"] else args))
+    if name == "spawn-sh":
+        return do("spawn", command=" ".join(args[1:] if args[:1] == ["--"] else args))
+    if name == "set-column-width":
+        return extent("primary", rest[0])
+    if name == "set-window-height":
+        return extent("secondary", rest[0])
+    if name in ("focus-workspace", "move-column-to-workspace"):
+        ref = rest[0]
+        ws = max(1, int(ref)) if ref.isdigit() else ref
+        return do("workspace-switch" if name == "focus-workspace" else "column-move-to-workspace", workspace=ws)
+    if name == "move-window-to-workspace":
+        ref = rest[0]
+        ws = max(1, int(ref)) if ref.isdigit() else ref
+        if not target:
+            return do("window-move-to-workspace", workspace=ws)
+        out = next(w["output"] for w in ask("windows") if w["id"] == target["window"])
+        kw = {"output": out} if isinstance(ws, int) else {}
+        return with_focus(target["window"], lambda: do("window-move-to-workspace-silent", workspace=ws, **kw))
+    if name == "move-window-to-monitor":
+        out = rest[0]
+        idx = next((w["index"] for w in ask("workspaces") if w["output"] == out and w["active"]), 1)
+        go = lambda: do("window-move-to-workspace-silent", workspace=idx, output=out)
+        return with_focus(target["window"], go) if target else go()
+    if name == "reset-window-height":
+        w = focused()
+        return do("window-set-secondary-extent", fraction=1 / len(column_mates(w))) if w else None
+    if name == "expand-column-to-available-width":
+        w = focused()
+        if not w or w["floating"]:
+            return None
+        a = areas()[w["output"]]
+        cols = {x["column"]: x for x in ask("windows") if x["workspace"] == w["workspace"] and not x["floating"]
+                and x["x"] >= a["x"] - 2 and x["x"] + x["w"] <= a["x"] + a["width"] + 2}
+        cols.pop(w["column"], None)
+        free = a["width"] - sum(x["w"] + 2 for x in cols.values())
+        return do("window-set-primary-extent", fraction=max(0.1, min(1.0, free / a["width"])))
+    die(f"action '{name}' is not translated")
+
+
+def keep_left(name):
+    """The leftmost screen (the dummy plug) changed size: move it so it still ends where the next
+    screen starts. niri re-places screens itself; in Umbriel positions are fixed, and a wide phone
+    mode overlapped DP-2 (its windows showed up in the stream)."""
+    time.sleep(0.3)                                   # let the new size settle
+    outs = {o["name"]: o for o in ask("outputs") if o["enabled"]}
+    o = outs.pop(name, None)
+    if not o or not outs:
+        return
+    edge = min(x["position"]["x"] for x in outs.values())
+    x = edge - o["logical_size"]["width"]
+    if o["position"]["x"] < edge and o["position"]["x"] != x:
+        ask("config-set", args=[f'output."{name}".position', f'[{x}, {o["position"]["y"]}]'])
+
+
+def set_output(name, args):
+    if not any(o["name"] == name for o in ask("outputs")):
+        die(f"no output {name}")
+    what = args[0]
+    key = f'output."{name}".'
+    if what in ("on", "off"):
+        return do("output-enable" if what == "on" else "output-disable", output=name)
+    if what in ("mode", "custom-mode"):
+        ask("config-set", args=[key + "mode", json.dumps(args[1])])
+        marker = custom_file(name)
+        if what == "custom-mode":
+            open(marker, "w").close()
+        elif os.path.exists(marker):
+            os.remove(marker)
+        return keep_left(name)
+    if what == "scale":
+        ask("config-set", args=[key + "scale", str(float(args[1]))])
+        return keep_left(name)
+    die(f"output {what} is not translated")
+
+
+def main():
+    argv = sys.argv[1:]
+    if not SOCK or argv[:1] != ["msg"]:
+        os.execv("/usr/bin/niri", ["niri", *argv])
+    rest = argv[1:]
+    as_json = False
+    while rest and rest[0] in ("--json", "-j"):
+        as_json, rest = True, rest[1:]
+    if not rest:
+        die("nothing asked")
+    cmd, args = rest[0], rest[1:]
+    if cmd not in ("action", "output") and ("--json" in args or "-j" in args):
+        as_json = True
+    try:
+        if cmd == "event-stream":
+            event_stream()
+        elif cmd == "action":
+            act(args[0], args[1:])
+        elif cmd == "output":
+            set_output(args[0], args[1:])
+        elif cmd == "version":
+            print("umbriel (niri msg translator)")
+        else:
+            show(cmd, as_json)
+    except RuntimeError as e:
+        die(str(e))
+    except (BrokenPipeError, KeyboardInterrupt):
+        sys.stderr.close()
+
+
+if __name__ == "__main__":
+    main()

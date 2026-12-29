@@ -1,0 +1,24 @@
+#!/bin/bash
+
+# --- Script requirements ---
+# Install awww
+# ~/scripts/quickshell/select-wallpaper.sh
+
+# started without a terminal (rofi, a key): open one; in a terminal, run right here
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window" -s 520x320 -e shell "Rotate Wallpapers" "$0" "$@"
+fi
+
+echo "===== Rotating Wallpapers ====="
+echo ""
+
+while true; do
+# the Rice Script pauses it while the overview is open
+while [[ -e ${XDG_RUNTIME_DIR:-/tmp}/rice-script.hold ]]; do sleep 0.1; done
+bash "$HOME/scripts/quickshell/select-wallpaper.sh" "random" 2>&1
+echo
+# quicker while the Rice Script is running
+if [[ -e ${XDG_RUNTIME_DIR:-/tmp}/rice-script.pid ]]; then sleep 1.5; else sleep 5; fi
+done
+
+

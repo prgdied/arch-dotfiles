@@ -1,0 +1,15 @@
+# AUR packages the desktop needs (installed with yay).
+yay
+quickshell-git
+skwd-wall-v2-bin
+python-pywal
+papirus-folders
+otf-monocraft-git
+ttf-material-design-icons-desktop-git
+wttrbar
+pwvucontrol
+# shown by rofi "Rice Script" (with cmatrix, astroterm, btop)
+cbonsai
+lavat
+# rofi "Gowall": ASCII art, recolor, remove background, upscale ... (the -bin one: no Go build)
+gowall-bin

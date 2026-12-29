@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# A hands-free tour of this desktop (niri or Umbriel), to watch, record or stream.
+#   Rice Script            the tour (about 45 s)
+#   Rice Script --long     also the wallpaper picker and more wallpapers
+#   Rice Script --all      also the panels that may show private things: notifications, network
+#   Rice Script --no-music leave the music player alone
+# Start it again (or Ctrl+C in a terminal) to stop. It works on empty workspaces of the focused screen,
+# only closes windows it opened, and puts back the wallpaper, colours, music and workspace afterwards.
+# The overview at the end shows every workspace of that screen, your own windows included.
+# Needs: foot, jq, quickshell. Uses when installed: fastfetch, btop, cava, astroterm, cmatrix, cbonsai,
+# lavat (lava lamp), asciiquarium, awww, pywal, playerctl.
+
+# ── toys of its own (--toy NAME), for what isn't installed ──────────────────
+if [[ $1 == --toy ]]; then
+    printf '\033[?25l'; sleep 0.3; read -r h w < <(stty size)
+    case $2 in
+        wave) awk -v h="$h" -v w="$w" 'BEGIN { for (t = 0; ; t += 0.12) { split("", g)
+                  for (k = 1; k <= 6; k++) for (x = 1; x <= w; x++) {
+                      y = int(h / 2 + h * 0.38 * sin(x / (w / 7) + t * (0.6 + k / 6) + k) * sin(t / 3 + k / 2)) + 1
+                      if (y >= 1 && y <= h) g[y, x] = k }
+                  o = "\033[H"
+                  for (y = 1; y <= h; y++) { for (x = 1; x <= w; x++) o = o ((y, x) in g ? "\033[3" g[y, x] "m█" : " "); if (y < h) o = o "\r\n" }
+                  printf "%s", o; fflush(); system("sleep 0.05") } }' ;;
+        pipes) awk -v h="$h" -v w="$w" 'BEGIN { srand(); split("0 1 0 -1", dx, " "); split("-1 0 1 0", dy, " ")
+                  # corner[old direction, new direction]: up right down left
+                  c["12"] = "┏"; c["14"] = "┓"; c["21"] = "┛"; c["23"] = "┓"; c["32"] = "┗"; c["34"] = "┛"; c["41"] = "┗"; c["43"] = "┏"
+                  for (p = 1; p <= 5; p++) { x[p] = int(rand() * w) + 1; y[p] = int(rand() * h) + 1; d[p] = int(rand() * 4) + 1 }
+                  for (n = 0; ; n++) { if (n % 900 == 0) printf "\033[2J"
+                      for (p = 1; p <= 5; p++) { nd = d[p]; if (rand() < 0.12) nd = (d[p] + (rand() < 0.5 ? 0 : 2)) % 4 + 1
+                          printf "\033[%d;%dH\033[1;3%dm%s", y[p], x[p], p, nd == d[p] ? (d[p] % 2 ? "┃" : "━") : c[d[p] nd]
+                          d[p] = nd; x[p] = (x[p] + dx[nd] - 1 + w) % w + 1; y[p] = (y[p] + dy[nd] - 1 + h) % h + 1 }
+                      fflush(); system("sleep 0.03") } }' ;;
+        clock) font=("#### ## ## ####" " #  #  #  #  # " "###  #####  ###" "###  ####  ####" "# ## ####  #  #" "####  ###  ####" "####  #### ####" "###  #  #  #  #" "#### ##### ####" "#### ####  ####")
+               while :; do
+                   read -r h w < <(stty size); t=$(date +%H:%M:%S); s=2; (( w < 66 )) && s=1; o=$'\033[2J'
+                   left=$(( (w - 27 * s) / 2 + 1 )); top=$(( (h - 5) / 2 + 1 ))
+                   for ((row = 0; row < 5; row++)); do
+                       o+=$'\033['"$((top + row));${left}H"$'\033[1;35m'
+                       for ((i = 0; i < 8; i++)); do
+                           ch=${t:i:1}
+                           if [[ $ch == : ]]; then cells=' '; (( row % 2 )) && cells='#'; else cells=${font[ch]:row*3:3}; fi
+                           for ((k = 0; k < ${#cells}; k++)); do
+                               if [[ ${cells:k:1} == '#' ]]; then (( s == 2 )) && o+='██' || o+='█'; else (( s == 2 )) && o+='  ' || o+=' '; fi
+                           done; o+=' '
+                       done
+                   done
+                   printf '%s' "$o"; sleep 1
+               done ;;
+    esac
+    exit
+fi
+
+long=; all=; music=1
+for a in "$@"; do
+    case $a in
+        --long) long=1 ;; --all) all=1 ;; --no-music) music= ;;
+        *) sed -n '2,12s/^# \{0,1\}//p' "$0"; [[ $a == -h || $a == --help ]]; exit ;;
+    esac
+done
+
+umbriel=; [[ ${XDG_CURRENT_DESKTOP,,} == *umbriel* ]] && { umbriel=1; PATH="$HOME/scripts/umbriel/bin:$PATH"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+fail() { echo "Rice Script: $1" >&2; have notify-send && notify-send "Rice Script" "$1"; exit 1; }
+for c in niri foot jq qs; do have "$c" || fail "$c isn't installed"; done
+
+# ── one at a time; a second start stops the first ───────────────────────────
+run=${XDG_RUNTIME_DIR:-/tmp}/rice-script
+exec 9>"$run.lock"
+if ! flock -n 9; then
+    kill "$(cat "$run.pid" 2>/dev/null)" 2>/dev/null && echo "Rice Script stopped"
+    exit 0
+fi
+echo $$ > "$run.pid"; rm -f "$run.hold"
+
+act()  { niri msg action "$@" >/dev/null 2>&1; }
+get()  { niri msg --json "$1" 2>/dev/null; }
+ipc()  { qs ipc call "$@" 2>/dev/null; }
+beat() { sleep "$1" 9>&- & wait $!; [[ $(ipc lock isLocked) != true ]] || exit 0; }   # interruptible; ends if the screen locks
+
+out=$(get focused-output | jq -r '.name // empty')
+[[ -n $out ]] || fail "no niri or Umbriel session here"
+[[ $(ipc lock isLocked) == true ]] && exit 0
+ws0=$(get workspaces | jq -r '.[] | select(.is_focused) | .id')
+win0=$(get focused-window | jq -r '.id // empty')
+
+pids=(); walls0=; wal0=; played=; panel=; osk=; overview=; layer=
+# shellcheck disable=SC2329
+cleanup() {
+    trap - EXIT; trap '' INT TERM HUP
+    [[ -n $panel ]] && ipc "panels:$out" close
+    [[ -n $osk ]] && ipc osk close
+    [[ -n $overview ]] && act close-overview
+    [[ $layer == rofi ]] && pkill -x rofi
+    [[ $layer == skwd ]] && skwd-helm ui hide >/dev/null 2>&1
+    for p in "${pids[@]}"; do kill "$p" 2>/dev/null; sleep 0.07; done
+    [[ -n $walls0 ]] && restore_wallpapers
+    [[ -n $played ]] && playerctl pause 2>/dev/null
+    local idx; idx=$(get workspaces | jq -r --arg i "$ws0" '.[] | select((.id|tostring) == $i) | .idx')
+    [[ -n $idx ]] && act focus-workspace "$idx"
+    [[ -n $win0 ]] && act focus-window --id "$win0"
+    rm -f "$run.pid" "$run.btop.conf" "$run.hold"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# ── building blocks ─────────────────────────────────────────────────────────
+new=                     # id of the window open_term just opened
+app=foot-rice            # app id for the next window: the configs drop ...-pop from the top and float ...-float
+open_term() {            # open_term [FOOT OPTION...] [-- COMMAND ARG...]: a terminal of ours; waits until it is on screen
+    local opts=()
+    while [[ $# -gt 0 && $1 != -- ]]; do opts+=("$1"); shift; done; shift
+    # a new terminal gets the wallpaper colours from the shell's start file; without a shell do it here
+    # shellcheck disable=SC2016
+    [[ $# -gt 0 ]] && set -- sh -c 'cat "$HOME/.cache/wal/sequences" 2>/dev/null; exec "$@"' sh "$@"
+    foot -a "$app" -T "Rice Script" "${opts[@]}" "$@" >/dev/null 2>&1 9>&- &
+    local pid=$!; pids+=("$pid"); new=
+    for _ in $(seq 60); do
+        new=$(get windows | jq -r --argjson p "$pid" '.[] | select(.pid == $p) | .id')
+        [[ -n $new ]] && break
+        sleep 0.05
+    done
+    [[ -n $new ]] || return 1
+    [[ $app == foot-rice-pop ]] || act focus-window --id "$new"
+}
+is_focused() { [[ $(get focused-window | jq -r '.id // empty') == "$1" ]]; }
+width()  { is_focused "$1" && act set-column-width "$2"; }     # only ever resize our own window
+height() { is_focused "$1" && act set-window-height "$2"; }
+pop_show() {             # Umbriel keeps it in a scratchpad of its own; in niri it is a floating window
+    is_focused "$1" || { [[ -n $umbriel ]] && umbriel msg scratchpad-toggle rice >/dev/null 2>&1; }
+    is_focused "$1" || act focus-window --id "$1"
+}
+pop_hide() {
+    if [[ -n $umbriel ]]; then umbriel msg scratchpad-toggle rice >/dev/null 2>&1; else act close-window --id "$1"; fi
+}
+empty_ws() {             # go to the empty workspace at the end of this screen
+    act focus-workspace "$(get workspaces | jq -r --arg o "$out" '[.[] | select(.output == $o) | .idx] | max')"
+}
+typing_ok() { if [[ $1 == rofi ]]; then rofi_up; else is_focused "$1"; fi; }
+type_keys() {            # type_keys WINDOW|rofi text: on the on-screen keyboard, stops if the focus moves away
+    local w=$1 t=$2 i c
+    for ((i = 0; i < ${#t}; i++)); do
+        c=${t:i:1}; typing_ok "$w" || return 1
+        [[ $c == ' ' ]] && c=space
+        ipc osk tap "KEY_${c^^}" >/dev/null; sleep 0.03
+    done
+    typing_ok "$w" && ipc osk tap KEY_ENTER >/dev/null
+}
+restore_wallpapers() {   # every screen's own one again, through skwd so it also remembers it, then the colours
+    local o f skwd=; pgrep -x skwd-walld >/dev/null && skwd=1
+    settle
+    while IFS=$'\t' read -r o f; do
+        [[ -f $f ]] || continue
+        { [[ -n $skwd ]] && skwd-helm apply "$f" -o "$o" >/dev/null 2>&1; } ||
+            awww img "$f" --outputs "$o" --transition-type wipe --transition-fps 60 --transition-duration 0.9 >/dev/null 2>&1
+    done <<< "$walls0"
+    sleep 0.5; settle
+    if have wal && [[ -f $wal0 && $(cat "$HOME/.cache/wal/wal" 2>/dev/null) != "$wal0" ]]; then
+        wal -q -t -n -i "$wal0" -o "$HOME/scripts/rofi-contrast.py" >/dev/null 2>&1; act load-config-file
+    fi
+}
+settle() { for _ in $(seq 30); do pgrep -f 'select-wallpaper.sh (random|apply-qs)' >/dev/null || return; sleep 0.1; done; }
+rofi_up() { niri msg layers 2>/dev/null | grep -q '"rofi"'; }
+wait_rofi() { for _ in $(seq 40); do rofi_up && return; sleep 0.05; done; return 1; }
+show_panel() { panel=1; ipc "panels:$out" toggle "$1"; beat 0.95; ipc "panels:$out" close; panel=; beat 0.2; }
+# what the terminals show. toy NAME PROGRAM COMMAND...: the command, or a toy of our own without the program
+own=(clock wave pipes)
+toy() {
+    local -n t=$1; local need=$2; shift 2
+    if have "$need"; then t=("$@"); else t=("$self" --toy "${own[0]}"); own=("${own[@]:1}" "${own[0]}"); fi
+}
+self=$(realpath "$0")
+clock=("$self" --toy clock); pipes=("$self" --toy pipes)
+# a made-up place for the star map: yours would be on screen otherwise
+toy stars astroterm astroterm --color --constellations --fps 30 --latitude 40.7128 --longitude -74.0060 --speed 400
+toy matrix cmatrix sh -c 'sleep 0.3; exec cmatrix -ab -u 3 -C magenta'   # it keeps the size it starts with
+toy lava lavat lavat -c blue -k magenta -R 1 -s 9 -r 3
+toy bonsai cbonsai sh -c 'sleep 0.3; exec cbonsai -li -t 0.01 -w 1'
+toy fish asciiquarium sh -c 'sleep 0.3; exec asciiquarium'
+# btop, refreshing fast so the graphs fill up; without the network box (it shows this machine's address)
+{ grep -vsE '^(shown_boxes|update_ms|proc_sorting|save_config_on_exit)' "${XDG_CONFIG_HOME:-$HOME/.config}/btop/btop.conf"
+  echo 'shown_boxes = "cpu mem proc"'; echo 'update_ms = 100'; echo 'proc_sorting = "cpu direct"'; echo 'save_config_on_exit = false'; } > "$run.btop.conf"
+toy monitor btop btop --config "$run.btop.conf"
+
+# your terminal font, small: more fits in the little windows, and the lava gets finer
+font=$(sed -n 's/^font=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/foot/foot.ini" 2>/dev/null | head -1 | sed -E 's/:size=[0-9.]+//g; s/(,|$)/:size=7\1/g')
+small=(-f "${font:-monospace:size=7}")
+
+# ── the tour ────────────────────────────────────────────────────────────────
+if [[ -n $music ]] && have playerctl; then
+    case $(playerctl status 2>/dev/null) in Paused|Stopped) playerctl play 2>/dev/null && played=1 ;; esac
+fi
+
+# the music visualizer only when there is something to show
+wave=("$self" --toy wave); have cava && [[ $(playerctl status 2>/dev/null) == Playing ]] && wave=(cava)
+
+# 1. the drop-down terminal (Super+A in Umbriel), typed into on the on-screen keyboard
+empty_ws; beat 0.4
+app=foot-rice-pop; open_term || fail "the terminal didn't open"; app=foot-rice
+term=$new; pop_show "$term"; beat 0.6
+osk=1; ipc osk open; beat 0.7
+if have fastfetch; then type_keys "$term" fastfetch; else type_keys "$term" ls; fi; beat 0.9
+ipc osk close; osk=; beat 1.1
+pop_hide "$term"; beat 0.3
+
+# 2. three workspaces fill up, each with its own arrangement
+read -r W H < <(get outputs | jq -r --arg o "$out" '.[$o].logical | "\(.width) \(.height)"')
+float() {                # float X Y W H COMMAND... (% of the screen): opens in the middle, then flies to its place
+    local x=$1 y=$2 w=$3 h=$4 ok; shift 4
+    app=foot-rice-float; open_term "${small[@]}" -w "$((W * w / 100))x$((H * h / 100))" -- "$@"; ok=$?; app=foot-rice
+    [[ $ok == 0 ]] || return
+    # a config without the rule for these windows
+    [[ $(get windows | jq --argjson i "$new" '.[] | select(.id == $i) | .is_floating') == true ]] || act toggle-window-floating --id "$new"
+    beat 0.15; act move-floating-window --id "$new" -x $((W * x / 100)) -y $((H * y / 100)); beat 0.15
+}
+# tiled: the aquarium over two thirds, a clock above a bonsai next to it
+open_term -- "${fish[@]}" && { width "$new" 66%; beat 0.3; }
+open_term "${small[@]}" -- "${clock[@]}" && { width "$new" 34%; beat 0.3; }
+open_term "${small[@]}" -- "${bonsai[@]}" && { act consume-or-expel-window-left; beat 0.2; height "$new" 65%; beat 0.7; }
+# floating: a square star map, a wide monitor, a long wave below
+empty_ws; beat 0.25
+float  4  6 35 52 "${stars[@]}"
+float 42  6 54 52 "${monitor[@]}"
+float  4 62 92 30 "${wave[@]}"
+beat 0.5
+# floating: the lava lamp, pipes and the matrix, like bricks
+empty_ws; beat 0.25
+float  4  6 32 40 "${lava[@]}"
+float 39  6 57 40 "${pipes[@]}"
+float  4 50 57 42 "${matrix[@]}"
+float 64 50 32 42 "${bonsai[@]}"
+beat 0.6
+
+# 3. flip through them, with a panel on each
+extra=(${all:+notif network})
+act focus-workspace-up; beat 0.6; act focus-workspace-up; beat 0.5; show_panel calendar
+act focus-workspace-down; beat 0.5; show_panel media
+act focus-workspace-down; beat 0.5; show_panel power
+for p in "${extra[@]}"; do show_panel "$p"; done
+
+if [[ -n $long ]] && have skwd-wall-v2; then
+    layer=skwd; "$HOME/scripts/quickshell/wallpaper-picker.sh" >/dev/null 2>&1 9>&- & beat 3.5
+    skwd-helm ui hide >/dev/null 2>&1; layer=; beat 0.6
+fi
+
+# 4. rofi, with the keys a person would use: Super+Space, one tab back to the scripts, "Rotate Wallpapers"
+empty_ws; beat 0.4
+if have rofi && have awww && [[ -x "$HOME/scripts/rofi/Rotate Wallpapers" ]]; then
+    walls0=$(awww query 2>/dev/null | sed -n 's/^: \([^:]*\): .*image: /\1\t/p'); wal0=$(cat "$HOME/.cache/wal/wal" 2>/dev/null)
+    old=$(get windows | jq -c '[.[].id]')
+    osk=1; ipc osk open; beat 0.6
+    layer=rofi; ipc osk tap meta:KEY_SPACE >/dev/null
+    wait_rofi || { "$HOME/scripts/quickshell/rofi-launcher.sh" >/dev/null 2>&1 9>&- & wait_rofi; }   # another keybind
+    beat 0.7; rofi_up && ipc osk tap shift:KEY_LEFT >/dev/null; beat 0.6
+    type_keys rofi "rotate wall"; beat 0.2; rot=
+    for _ in $(seq 40); do
+        read -r rot rpid < <(get windows | jq -r --argjson o "$old" \
+            '.[] | select(.title == "Rotate Wallpapers" and (.id as $i | $o | index($i) | not)) | "\(.id) \(.pid)"')
+        [[ -n $rot ]] && break; sleep 0.05
+    done
+    rofi_up && pkill -x rofi; layer=
+    ipc osk close; osk=
+    if [[ -n $rot ]]; then
+        pids+=("$rpid"); beat 1.6
+        # the wallpaper and colours keep changing while the workspaces go by
+        for d in ${long:+up up up down down down} up up up down down down; do act "focus-workspace-$d"; beat 0.7; done
+    fi
+fi
+
+# 5. the finale: the overview from the bottom workspace, then up one at a time to where it all started,
+# with a new wallpaper on each. Only the picture: new colours reload Umbriel's config, and that closes the
+# overview, so "Rotate Wallpapers" pauses meanwhile ($run.hold).
+ws_idx() { get workspaces | jq -r --arg i "$1" --arg o "$out" '.[] | select(if $i == "" then .output == $o and .is_active else (.id|tostring) == $i end) | .idx'; }
+wipe() {                 # a random wallpaper on this screen, without its colours
+    [[ -n $walls0 ]] || return
+    local f; f=$(find "$HOME/Pictures/Wallpapers" -maxdepth 1 -type f ! -name '.*' ! -path "$shown" \
+        \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) 2>/dev/null | shuf -n 1)
+    [[ -n $f ]] || return
+    shown=$f; awww img "$f" --outputs "$out" --transition-type wipe --transition-fps 60 --transition-duration 0.7 >/dev/null 2>&1 9>&- &
+}
+shown=$(awww query 2>/dev/null | grep -F ": $out: " | sed -n 's/^.*image: //p')
+: > "$run.hold"; beat 0.2; settle; beat 0.4      # let a change that is under way finish
+overview=1; act open-overview; beat 1.1
+for _ in $(seq 20); do
+    now=$(ws_idx ""); first=$(ws_idx "$ws0"); [[ -n $now && -n $first ]] && (( now > first )) || break
+    act focus-workspace-up; wipe; beat 0.95
+done
+beat 0.5; act close-overview; overview=; beat 0.4
+# the end: cleanup closes the windows one by one and puts everything back

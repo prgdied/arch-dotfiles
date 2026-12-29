@@ -1,0 +1,2 @@
+# clipboard history (rofi clipboard menu): newest 100 kept, older ones dropped as new ones come in
+max-items 100

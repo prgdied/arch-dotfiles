@@ -1,0 +1,37 @@
+#!/bin/bash
+# started without a terminal (rofi, a key): open one; in a terminal, run right here
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window" -e shell "Updating..." "$0" "$@"
+fi
+
+echo "===== Updating ====="
+
+if   command -v pacman  >/dev/null; then sudo pacman -Syu
+elif command -v apt     >/dev/null; then sudo apt update && sudo apt full-upgrade
+elif command -v dnf     >/dev/null; then sudo dnf upgrade
+elif command -v zypper  >/dev/null; then . /etc/os-release
+     if [[ $ID == *tumbleweed* ]]; then sudo zypper dup; else sudo zypper up; fi
+elif command -v brew    >/dev/null; then brew upgrade
+else echo "No package manager I know (pacman, apt, dnf, zypper, brew)."; fi
+
+# AUR packages (pacman never touches them)
+if command -v yay >/dev/null; then
+    echo
+    read -rp "Also update AUR packages (yay)? [Y/n] " a
+    [[ ${a,,} != n* ]] && yay -Sua
+fi
+
+# dotfiles: pull + apply the latest from the dotfiles repo (chezmoi asks before overwriting a file
+# you changed yourself). A private / unreachable repo fails right away instead of asking for a login.
+url=$(command -v chezmoi >/dev/null && chezmoi git -- remote get-url origin 2>/dev/null)
+if [[ -n $url && $url != /* && $url != file://* ]]; then
+    echo
+    read -rp "Also update the dotfiles from $url? [Y/n] " a
+    if [[ ${a,,} != n* ]]; then
+        if GIT_TERMINAL_PROMPT=0 chezmoi update; then
+            qs ipc call shell reload >/dev/null 2>&1 && echo "Dotfiles updated, shell reloaded."
+        else
+            echo "Dotfiles not updated (repo unreachable or a merge needs a look: chezmoi cd; git status)."
+        fi
+    fi
+fi

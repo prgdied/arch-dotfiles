@@ -1,0 +1,107 @@
+# Optional apps (official repos), in groups the installer lists by number.
+# "## id: description" starts a group; the same id can also appear in apps-aur.txt.
+# Answers file: APPS=all | none | comma-separated ids (e.g. APPS=office,gaming,emulators).
+# Plain "#" lines are comments. No comments after a package name on the same line.
+
+## office: Office & notes (Obsidian, LibreOffice)
+obsidian
+libreoffice-still
+
+## creative: Creative (GIMP, Krita, Inkscape, darktable, Kdenlive, Audacity)
+# kimageformats: Photoshop files in Krita and Kdenlive; python-pyqt6: Krita's own Python plugins
+gimp
+krita
+kimageformats
+python-pyqt6
+inkscape
+darktable
+kdenlive
+audacity
+
+## chat: Chat (Discord)
+discord
+
+## utilities: Utilities (Syncthing, Flatpak, Timeshift, GParted, LocalSend…)
+syncthing
+flatpak
+timeshift
+gparted
+7zip
+unzip
+zip
+wget
+htop
+
+## gaming: Gaming (Steam, MangoHud, Prism Launcher, Wine…)
+# full list below (Gamescope, Protontricks too)
+steam
+gamescope
+mangohud
+prismlauncher
+protontricks
+wine
+
+## android: Android apps (Waydroid)
+waydroid
+
+## vms: Virtual machines (virt-manager)
+qemu-full
+libvirt
+virt-manager
+edk2-ovmf
+swtpm
+dnsmasq
+
+## docker: Docker (Docker, Compose)
+docker
+docker-compose
+
+## emulators: Emulators (RetroArch, Dolphin, Pokedaisy)
+# RetroArch: N64/SNES/NES/Genesis/PSP/Dreamcast, Dolphin: GameCube/Wii, Pokedaisy: GB/GBA/DS
+# Pokedaisy is not packaged: the installer runs scripts/games/install-pokedaisy.sh for this group
+retroarch
+retroarch-assets-ozone
+libretro-core-info
+libretro-overlays
+libretro-mupen64plus-next
+libretro-snes9x
+libretro-mesen
+libretro-genesis-plus-gx
+libretro-ppsspp
+libretro-flycast
+dolphin-emu
+sdl2-compat
+
+## mic: Mic noise removal (EasyEffects)
+# EasyEffects presets "Mic - strong" (DeepFilterNet) / "Mic - light" (RNNoise); rofi "Mic Cleanup"
+easyeffects
+# lsp-plugins-lv2: EasyEffects filter/gate/compressor/limiter (optional dep, needed by the mic presets)
+lsp-plugins-lv2
+
+## phone: Phone mirror for Android phones (scrcpy + adb, rofi "Phone Mirror")
+# Android phone on screen over Wireless debugging; setup steps at the top of scripts/rofi/Phone Mirror
+android-tools
+scrcpy
+
+## remote: Remote access (Tailscale, SSH)
+# Tailscale: reach your own machines from anywhere. Does nothing until you sign in: sudo tailscale up
+# (SSH itself is always installed; with this group the installer asks whether to allow SSH logins)
+tailscale
+
+## toys: Terminal toys & screensavers (pipes, train, cowsay…)
+# try: pipes.sh · (always there: asciiquarium · cmatrix · cbonsai -l · lavat) · tty-clock -c · sl · nyancat · genact
+#      fortune | cowsay | lolcat · figlet hello · toilet -f mono12 hi
+sl
+cowsay
+fortune-mod
+figlet
+toilet
+lolcat
+nyancat
+genact
+
+## streaming: Game streaming (Sunshine host + Moonlight client; for Artemis / Moonlight)
+# Moonlight-qt: stream another PC to this one (Artemis itself is Android-only)
+moonlight-qt
+# checks Wake-on-LAN (the installer asks about Wake-on-LAN and automatic login with this group)
+ethtool

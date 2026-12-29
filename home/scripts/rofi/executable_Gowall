@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Pictures through gowall: ASCII art, your wallpaper's colors, no background, upscale, pixel art, GIFs ...
+# Pick what to do, pick a picture; the result opens floating in feh and is kept in ~/Pictures/gowall.
+#   Gowall [PICTURE]      with a picture: only asks what to do
+# In feh: 1 = use as wallpaper, 2 = copy it, arrows = the other results. "Last result" adds another step.
+# Needs: gowall, rofi, zenity, feh. GIFs open in mpv (feh doesn't play them).
+# Works on this machine only; removing backgrounds and upscaling download their model the first time.
+
+out=$HOME/Pictures/gowall
+self=$(realpath "$0")
+say()  { notify-send -a Gowall -i image-x-generic "Gowall" "$1"; }
+fail() { echo "Gowall: $1" >&2; notify-send -a Gowall -u critical -i dialog-error "Gowall" "$1"; exit 1; }
+
+wallpaper() {   # through skwd, so it is remembered and the colors follow
+    if pgrep -x skwd-walld >/dev/null; then skwd-helm apply "$1" >/dev/null 2>&1
+    else awww img "$1" --transition-type wipe && wal -q -t -n -i "$1" -o "$HOME/scripts/rofi-contrast.py"; fi
+}
+copy() {
+    wl-copy -t "$(file -b --mime-type "$1")" < "$1" && say "Copied ${1##*/}"
+}
+case $1 in --wallpaper) wallpaper "$2"; exit ;; --copy) copy "$2"; exit ;; esac
+
+for c in gowall rofi zenity feh; do command -v "$c" >/dev/null || fail "$c isn't installed"; done
+mkdir -p "$out"
+# started from rofi: let that one close first
+for _ in $(seq 20); do pgrep -x rofi >/dev/null || break; sleep 0.05; done
+
+menu() { local p=$1; shift; printf '%s\n' "$@" | rofi -dmenu -i -no-custom -p "$p" -mesg "$p"; }   # menu TITLE CHOICE...
+
+# ── what to do ──────────────────────────────────────────────────────────────
+last=$(find "$out" -maxdepth 1 -type f ! -name '.*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
+do=$(menu "Gowall" "ASCII art" "Recolor" "Remove background" "Upscale" "Pixel art" "Effects" \
+    "Make smaller" "Change format" "Show its colors" "GIF from pictures" "Open results folder") || exit 0
+[[ $do == "Open results folder" ]] && exec xdg-open "$out"
+
+# ── with which picture ──────────────────────────────────────────────────────
+pics=()
+pick() {
+    zenity --file-selection "$@" --filename="$HOME/Pictures/" \
+        --file-filter="Pictures | *.png *.PNG *.jpg *.JPG *.jpeg *.JPEG *.webp *.gif *.avif" 2>/dev/null
+}
+if [[ $do == "GIF from pictures" ]]; then
+    mapfile -t pics < <(pick --multiple --separator=$'\n' --title="Pictures for the GIF (played by name)" | sort -V)
+    (( ${#pics[@]} == 0 )) && exit 0
+    (( ${#pics[@]} > 1 )) || fail "Pick at least two pictures for a GIF (hold Ctrl)"
+elif [[ -n $1 ]]; then
+    pics=("$(realpath "$1")")
+else
+    src=("Choose a file" "Current wallpaper")
+    wl-paste --list-types 2>/dev/null | grep -q '^image/' && src+=("Copied picture")
+    [[ -n $last ]] && src+=("Last result: ${last##*/}")
+    case $(menu "$do" "${src[@]}") in
+        "Choose a file")     f=$(pick --title="Gowall: $do") || exit 0 ;;
+        "Current wallpaper") f=$(awww query 2>/dev/null | sed -n 's/^.*image: //p' | head -1) ;;
+        "Copied picture")    f=$(mktemp -d)/copied.png; trap 'rm -rf "${f%/*}"' EXIT; wl-paste -t image/png > "$f" ;;
+        "Last result"*)      f=$last ;;
+        *) exit 0 ;;
+    esac
+    pics=("$f")
+fi
+in=${pics[0]}; [[ -s $in ]] || fail "Can't read that picture"
+name=${in##*/}; name=${name%.*}; ext=${in##*.}; ext=${ext,,}; [[ $ext == jpeg ]] && ext=jpg
+case $ext in png|jpg|webp) ;; *) ext=png ;; esac
+
+# ── how ─────────────────────────────────────────────────────────────────────
+cmd=(); tag=; to=$ext; wait=
+case $do in
+    "ASCII art")
+        how=$(menu "$do" "Color" "Color, small letters" "White on black" "White on black, small letters" "Black on white") || exit 0
+        mode=color; [[ $how == White* ]] && mode=white; [[ $how == Black* ]] && mode=black
+        detail=45; [[ $how == *small* ]] && detail=75
+        [[ ${in,,} == *.gif ]] && to=gif || to=png      # an animated GIF stays one
+        cmd=(ascii "$in" -m "$mode" -d "$detail"); tag=ascii ;;
+    Recolor)
+        mapfile -t themes < <(gowall list 2>/dev/null)
+        t=$(menu "$do" "My wallpaper's colors" "${themes[@]}") || exit 0
+        tag=$t
+        if [[ $t == My* ]]; then
+            t=${XDG_RUNTIME_DIR:-/tmp}/gowall-wallpaper.json; tag=wallpaper-colors
+            python3 -I - "$t" <<'PY' || fail "No wallpaper colors yet (pywal)"
+import json, os, sys
+c = json.load(open(os.path.expanduser("~/.cache/wal/colors.json")))
+colors = list(dict.fromkeys([*c["colors"].values(), c["special"]["background"], c["special"]["foreground"]]))
+json.dump({"name": "My wallpaper", "colors": colors}, open(sys.argv[1], "w"))
+PY
+        fi
+        cmd=(convert "$in" -t "$t") ;;
+    "Remove background")
+        how=$(menu "$do" "Quick" "Better, slower") || exit 0
+        m=u2net; [[ $how == Better* ]] && m=birefnet-lite
+        cmd=(bg "$in" -m "$m"); tag=cutout; to=png; wait=1 ;;
+    Upscale)
+        how=$(menu "$do" "2x" "4x" "4x, best for photos (slow)") || exit 0
+        case $how in 2x) cmd=(upscale "$in" -s 2); tag=2x ;; 4x) cmd=(upscale "$in" -s 4); tag=4x ;;
+            *) cmd=(upscale "$in" -s 4 -m realesrgan-x4plus); tag=4x-photo ;; esac
+        to=png; wait=1 ;;
+    "Pixel art")
+        how=$(menu "$do" "Medium" "Big pixels" "Small pixels") || exit 0
+        case $how in Big*) n=5 ;; Small*) n=18 ;; *) n=10 ;; esac
+        cmd=(pixelate "$in" -s "$n"); tag=pixels; to=png ;;
+    Effects)
+        how=$(menu "$do" "Black and white" "Invert colors" "Tilt (3D card)" "Round corners" "Mirror" "Flip") || exit 0
+        case $how in
+            Black*)  cmd=(effects grayscale "$in"); tag=gray ;;
+            Invert*) cmd=(invert "$in"); tag=inverted ;;
+            Tilt*)   cmd=(effects tilt "$in"); tag=tilt; to=png ;;
+            Round*)  cmd=(draw round "$in"); tag=round; to=png ;;
+            Mirror)  cmd=(effects mirror "$in"); tag=mirror ;;
+            Flip)    cmd=(effects flip "$in"); tag=flip ;;
+        esac ;;
+    "Make smaller")
+        how=$(menu "$do" "JPG, good quality" "JPG, very small" "WebP, good quality") || exit 0
+        q=80; [[ $how == *very* ]] && q=45
+        if [[ $how == WebP* ]]; then cmd=(compress "$in" -m lossywebp -q "$q"); to=webp; else cmd=(compress "$in" -m lossyjpg -q "$q"); to=jpg; fi
+        tag=small ;;
+    "Change format")
+        to=$(menu "$do" png jpg webp) || exit 0
+        cmd=(convert "$in" -f "$to"); tag= ;;
+    "Show its colors")
+        mapfile -t cols < <(gowall extract "$in" -c 8 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -oiE '#[0-9a-f]{6}')
+        (( ${#cols[@]} )) || fail "Couldn't read the colors of ${in##*/}"
+        c=$(for c in "${cols[@]}"; do printf '<span background="%s">        </span>  %s\n' "$c" "$c"; done |
+            rofi -dmenu -i -markup-rows -p "Enter copies") || exit 0
+        c=${c##* }; printf '%s' "$c" | wl-copy; say "Copied $c"; exit ;;
+    "GIF from pictures")
+        how=$(menu "$do" "Normal (5 a second)" "Fast (12 a second)" "Slideshow (2 seconds each)") || exit 0
+        case $how in Fast*) ms=80 ;; Slide*) ms=2000 ;; *) ms=200 ;; esac
+        list=
+        for f in "${pics[@]}"; do
+            [[ $f != *,* ]] || fail "gowall can't take a comma in a file name: ${f##*/}"
+            list+=${list:+,}$f
+        done
+        cmd=(gif --batch "$list" -d "$ms")
+        tag=animated; to=gif; wait=1 ;;
+esac
+
+# a free name: picture-ascii.png, picture-ascii-2.png ...
+base=$out/$name${tag:+-$tag}; new=$base.$to; n=2
+while [[ -e $new ]]; do new=$base-$n.$to; n=$((n + 1)); done
+
+# ── do it ───────────────────────────────────────────────────────────────────
+[[ -n $wait ]] && say "$do: working on it. The first time also downloads what it needs."
+log=$(gowall "${cmd[@]}" --output "$new" --preview false --yes 2>&1 </dev/null)
+[[ -s $new ]] || fail "$do didn't work: $(sed 's/\x1b\[[0-9;]*m//g' <<< "$log" | grep -v '^ *$' | tail -1 | cut -c1-200)"
+
+size() { numfmt --to=iec --suffix=B "$(stat -c %s "$1")"; }
+msg="Saved as ${new##*/}"
+[[ $do == "Make smaller" ]] && msg="$(size "$in") → $(size "$new"), saved as ${new##*/}"
+
+# ── show it: floating, centered, at most three quarters of the screen ────────
+read -r W H < <(niri msg --json focused-output 2>/dev/null | jq -r '.logical | "\(.width) \(.height)"' 2>/dev/null)
+W=${W:-1600}; H=${H:-900}
+if [[ $to == gif ]] && command -v mpv >/dev/null; then
+    say "$msg"
+    # feh's app id: the window rules float that one
+    exec mpv --really-quiet --loop-file=inf --autofit-larger=75%x75% --wayland-app-id=feh --title="${new##*/}" "$new"
+fi
+say "$msg
+1: use as wallpaper · 2: copy"
+read -r w h < <(feh -L '%w %h' "$new" 2>/dev/null)
+geo=$(awk -v w="${w:-1200}" -v h="${h:-800}" -v W="$W" -v H="$H" \
+    'BEGIN { s = 1; if (w * s > W * .75) s = W * .75 / w; if (h * s > H * .75) s = H * .75 / h; printf "%dx%d", w * s, h * s }')
+# ";" = stay on this picture afterwards
+exec feh --scale-down -g "$geo" --sort filename --version-sort --start-at "$new" \
+    --action1 ";[use as wallpaper]'$self' --wallpaper %F" --action2 ";[copy]'$self' --copy %F" "$out"

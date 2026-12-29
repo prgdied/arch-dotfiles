@@ -1,0 +1,32 @@
+# Optional AUR apps, in the same groups as apps.txt ("## id: description"; see the notes there).
+
+## utilities: Utilities (Syncthing, Flatpak, Timeshift, GParted, LocalSend…)
+localsend
+qdirstat
+
+## controllers: Xbox controllers (xone, xpadneo)
+# xone: wired + wireless dongle, xpadneo: Bluetooth
+xone-dkms
+xone-dongle-firmware
+xpadneo-dkms
+
+## mic: Mic noise removal (EasyEffects)
+# EasyEffects presets "Mic - strong" (DeepFilterNet) / "Mic - light" (RNNoise); rofi "Mic Cleanup"
+# DeepFilterNet noise removal (LADSPA) for EasyEffects; official 0.5.6 release, checksum-pinned
+deepfilternet-plugin-pipewire-bin
+
+## framegen: Frame generation (Lossless Scaling, owned on Steam)
+# lsfg-vk; needs Lossless Scaling bought on Steam; pointless on 60 Hz screens
+lsfg-vk
+
+## touch: Touch screens (gestures for tablets, Steam Deck)
+# lisgd; rofi "Touch Mode"
+lisgd
+
+## streaming: Game streaming (Sunshine host + Moonlight client; for Artemis / Moonlight)
+# Sunshine; the installer's last screen says how to set its password and pair Artemis / Moonlight
+sunshine-bin
+
+## toys: Terminal toys & screensavers (pipes, train, cowsay…)
+pipes.sh
+tty-clock

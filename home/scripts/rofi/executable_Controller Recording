@@ -1,0 +1,4 @@
+#!/bin/sh
+# Controller recording on/off (a controller button starts / stops a recording; see controller-record.py).
+# Arguments go to controller-record.py: learn, status, on, off, ...
+exec "$HOME/scripts/controller-record.py" "${@:-toggle}"

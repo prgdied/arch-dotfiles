@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# waydroid-controller-fix
+# Re-triggers uevent "add" for the 8BitDo dongle's input nodes so Waydroid's
+# Android side picks up the controller. Run after Waydroid has started.
+set -euo pipefail
+
+VID="2dc8"
+PID="310b"
+
+if [[ $EUID -ne 0 ]]; then
+    exec sudo "$0" "$@"
+fi
+
+# 1. Make sure the passthrough props are set (they can get lost after updates).
+need_restart=0
+for p in persist.waydroid.udev persist.waydroid.uevent; do
+    if [[ "$(waydroid prop get "$p" 2>/dev/null)" != "true" ]]; then
+        echo "Prop $p was not set, setting it."
+        waydroid prop set "$p" true
+        need_restart=1
+    fi
+done
+if [[ $need_restart -eq 1 ]]; then
+    echo "Props changed. Restart the session, then run this again:"
+    echo "  waydroid session stop && waydroid session start"
+    exit 1
+fi
+
+# 2. Wait for Android to finish booting.
+echo "Waiting for Android to boot..."
+booted=0
+for _ in $(seq 1 60); do
+    if [[ "$(waydroid shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == "1" ]]; then
+        booted=1
+        break
+    fi
+    sleep 2
+done
+if [[ $booted -eq 0 ]]; then
+    echo "Android did not finish booting (is the Waydroid session running?)."
+    exit 1
+fi
+
+# 3. Trigger "add" on every input device matching the controller's IDs,
+#    plus its event children, wherever the kernel put them this time.
+found=0
+for dev in /sys/class/input/input*; do
+    [[ "$(cat "$dev/id/vendor" 2>/dev/null)" == "$VID" ]] || continue
+    [[ "$(cat "$dev/id/product" 2>/dev/null)" == "$PID" ]] || continue
+    found=1
+    echo "Triggering $(basename "$dev")"
+    echo add > "$dev/uevent"
+    for ev in "$dev"/event*; do
+        [[ -e "$ev" ]] || continue
+        echo "Triggering $(basename "$ev")"
+        echo add > "$ev/uevent"
+    done
+done
+if [[ $found -eq 0 ]]; then
+    echo "No input devices found for $VID:$PID. Is the dongle plugged in?"
+    exit 1
+fi
+
+# 4. Verify Android sees it.
+sleep 1
+if waydroid shell getevent -il 2>/dev/null | grep -qi "8bitdo"; then
+    echo "Controller is visible inside Waydroid."
+else
+    echo "Triggered, but Android still doesn't list the controller."
+    exit 1
+fi

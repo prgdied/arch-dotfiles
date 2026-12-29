@@ -1,0 +1,27 @@
+# Core system: always installed. CPU microcode and GPU drivers are detected by the installer.
+base
+base-devel
+linux
+linux-headers
+linux-firmware
+efibootmgr
+zram-generator
+networkmanager
+openssh
+git
+chezmoi
+lazygit
+zsh
+sudo
+nano
+python
+neovim
+reflector
+pacman-contrib
+man-db
+less
+restic
+fwupd
+
+# TPM2 unlock for encrypted installs (systemd-cryptenroll / sd-encrypt); cryptsetup comes with systemd
+tpm2-tss

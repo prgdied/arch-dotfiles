@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Re-runs whenever any quickshell file changes (hash below). chezmoi writes files
+# one at a time and quickshell hot-reloads mid-apply, which can load a widget
+# before a new singleton file exists; one final reload fixes that.
+# quickshell files hash: {{ range (glob (joinPath .chezmoi.sourceDir "private_dot_config/quickshell/*.qml")) }}{{ include . | sha256sum | trunc 8 }}{{ end }}
+if pgrep -x qs >/dev/null || pgrep -x quickshell >/dev/null; then
+    touch "$HOME/.config/quickshell/shell.qml"
+fi

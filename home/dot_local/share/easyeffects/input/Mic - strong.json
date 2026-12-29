@@ -1,0 +1,65 @@
+{
+    "input": {
+        "blocklist": [],
+        "plugins_order": [
+            "filter#0",
+            "deepfilternet#0",
+            "gate#0",
+            "compressor#0",
+            "limiter#0"
+        ],
+        "filter#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "type": "High-pass",
+            "mode": "RLC (BT)",
+            "slope": "x2",
+            "frequency": 120.0,
+            "quality": 0.7071
+        },
+        "deepfilternet#0": {
+            "attenuation-limit": 60.0,
+            "min-processing-threshold": -15.0,
+            "max-erb-processing-threshold": 35.0,
+            "max-df-processing-threshold": 35.0,
+            "min-processing-buffer": 0,
+            "post-filter-beta": 0.02
+        },
+        "gate#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "attack": 1.0,
+            "release": 250.0,
+            "curve-threshold": -60.0,
+            "curve-zone": -3.0,
+            "hysteresis": false,
+            "reduction": -18.0,
+            "makeup": 0.0
+        },
+        "compressor#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "mode": "Downward",
+            "attack": 10.0,
+            "release": 150.0,
+            "threshold": -24.0,
+            "ratio": 3.0,
+            "knee": -6.0,
+            "makeup": 10.0
+        },
+        "limiter#0": {
+            "bypass": false,
+            "input-gain": 0.0,
+            "output-gain": 0.0,
+            "mode": "Herm Thin",
+            "threshold": -1.5,
+            "attack": 5.0,
+            "release": 20.0,
+            "lookahead": 5.0,
+            "gain-boost": false
+        }
+    }
+}

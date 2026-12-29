@@ -1,0 +1,14 @@
+# Rendered by pywal into ~/.cache/wal/umbriel-colors.toml; included by umbriel's config.toml.
+[colors]
+background = "{background}"
+text_primary = "{foreground}"
+accent_primary = "{color3}"
+accent_secondary = "{color5}"
+insert_hint = "{color3}80"
+
+[colors.border]
+focused = "{color3}"
+unfocused = "#505050"
+
+[colors.overview]
+badge = "{color3}"

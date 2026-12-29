@@ -1,0 +1,93 @@
+# The quickshell desktop, whichever compositor(s) are picked (desktop-niri.txt, desktop-umbriel.txt).
+# Everything the shipped configs call.
+awww
+sddm
+qt6-wayland
+qt6ct
+polkit-gnome
+gnome-keyring
+# python-secretstorage: lock screen hands the password to the keyring (scripts/keyring-unlock.py)
+python-secretstorage
+xdg-desktop-portal-gtk
+xdg-user-dirs
+archlinux-xdg-menu
+# audio
+pipewire
+pipewire-alsa
+pipewire-pulse
+pipewire-jack
+wireplumber
+# rtkit: audio gets priority under load (no crackling); sof-firmware: sound on many newer Intel laptops
+rtkit
+sof-firmware
+pavucontrol
+playerctl
+# hardware / power / network
+brightnessctl
+power-profiles-daemon
+bluez
+bluez-utils
+network-manager-applet
+# printing: CUPS lists network printers by itself (avahi + nss-mdns find them; AirPrint / IPP Everywhere,
+# most printers since ~2010) and ipp-usb does the same for USB ones, no driver or setup. Other printers:
+# "Print Settings" (system-config-printer; cups-pk-helper = asks for your password like other apps).
+# ghostscript turns pages into what driverless printers accept
+cups
+avahi
+nss-mdns
+ipp-usb
+ghostscript
+system-config-printer
+cups-pk-helper
+# terminal + shell tools
+foot
+starship
+zsh-autosuggestions
+zsh-syntax-highlighting
+fastfetch
+astroterm
+songrec
+jq
+# python-evdev: on-screen keyboard + controller helpers (scripts/input/)
+python-evdev
+# python-xlib + xorg-xwayland: MacroMan sandbox windows (rootful Xwayland, XTEST/RECORD)
+python-xlib
+xorg-xwayland
+btop
+cava
+# rofi "Rice Script" also shows these and cbonsai + lavat (desktop-aur.txt)
+cmatrix
+asciiquarium
+ranger
+fzf
+# launcher, clipboard, screenshots, recording
+rofi
+cliphist
+wl-clipboard
+sound-theme-freedesktop
+grim
+slurp
+wf-recorder
+imagemagick
+# build dependency for AUR Rust packages that need OpenSSL 3 (see install.sh)
+openssl-3
+zenity
+# files, media, phone link (ark: extract/compress in Dolphin's right-click menu; snapshot: GNOME Camera)
+dolphin
+ark
+ffmpegthumbs
+loupe
+snapshot
+mpv
+vlc
+feh
+kdeconnect
+firefox
+# look
+papirus-icon-theme
+ttf-jetbrains-mono-nerd
+ttf-roboto
+noto-fonts
+noto-fonts-emoji
+noto-fonts-cjk
+woff2-font-awesome

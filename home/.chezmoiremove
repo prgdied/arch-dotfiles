@@ -1,0 +1,16 @@
+.config/wal/templates/config.kdl
+.config/wal/postrun
+.config/wal/templates/colors-rofi-dark.rasi
+scripts/rofi/Stopwatch
+scripts/Astroterm.sh
+scripts/quickshell/Astroterm.sh
+scripts/RofiClipboard.sh
+scripts/RofiNotes.sh
+scripts/rofi-scripts.sh
+.config/hypr/hypridle.conf
+.config/environment.d/80-gtk-no-btn.conf
+# Sunshine stream hook: deleted where Sunshine isn't installed (the laptop had a copy from before; see .chezmoiignore)
+{{ if and (ne .chezmoi.hostname "arch") (not (lookPath "sunshine")) }}
+scripts/sunshine-prep.sh
+scripts/rofi/Rotate Desktop
+{{ end }}

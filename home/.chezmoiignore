@@ -1,0 +1,48 @@
+# --- generated / machine state, never track ---
+.config/cava/config
+# gtk-*/colors.css: seeded once via create_colors.css (generated/edited by theme tools afterwards)
+.config/gtk-*/assets
+.config/gtk-*/window_decorations.css
+.config/systemd/user/*.wants
+.config/nvim/.git
+**/*.bak
+**/*.bk
+.config/rofi/scripts/backup*
+.config/quickshell/backup*
+.config/quickshell/old*
+.config/quickshell/[0-9]*
+scripts/old
+scripts/quickshell/old
+scripts/rofi/backups*
+.config/cava/backups
+
+# repo docs inside the source tree, not for $HOME
+scripts/README.md
+# niri config pieces pulled in by private_dot_config/niri/config.kdl.tmpl (includeTemplate)
+.niri-templates
+
+# README, docs/, install/, server/, system/, vps/ sit next to home/ (the source root, see
+# ../.chezmoiroot), so chezmoi never sees them.
+
+
+# Umbriel's config: only where Umbriel is installed (installer: DESKTOPS=both|niri|umbriel)
+{{ if not (lookPath "umbriel") }}
+.config/umbriel
+.config/wal/templates/umbriel-colors.toml
+scripts/umbriel
+{{ end }}
+
+# Only where quickshell is a systemd user service (the laptop); elsewhere the compositor starts it
+{{ if not (stat (joinPath .chezmoi.homeDir ".config/systemd/user/quickshell.service")) }}
+.config/systemd/user/quickshell.service.d
+{{ end }}
+
+# installer + package lists live in the repo only, not in $HOME
+install/
+
+# Oracle VPS configs (reference/restore only, not applied to $HOME)
+vps/
+
+# python bytecode caches
+**/__pycache__
+

@@ -1,0 +1,81 @@
+#!/bin/sh
+# Run a command in a new terminal window, with whatever terminal this system has.
+#   open-window [-s WxH] [-e shell|key|close] TITLE COMMAND [ARG...]
+#     -s  window size in pixels (terminals that can't take one use their own)
+#     -e  when the command ends: stay open with a shell, wait for a key, or close (default; a command
+#         that fails still waits for a key, so the error can be read)
+#
+# The scripts in this folder call it when they are started without a terminal (rofi, a key, a menu entry);
+# started in a terminal they simply run there. foot is tried first: its app id "foot-rofiscript" is what
+# niri's and Umbriel's window rules float. Other compositors, X11 desktops and macOS get a normal window.
+# Pick another terminal with ROFI_TERMINAL=kitty (or any "<terminal> -e command" one).
+# Without a screen (ssh, cron) the command runs right here. IN_WINDOW=1 tells it not to open another.
+
+ID=foot-rofiscript
+size=800x400; end=close
+while getopts s:e: o; do
+    case $o in s) size=$OPTARG ;; e) end=$OPTARG ;; *) exit 2 ;; esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 2 ] || { echo "usage: open-window [-s WxH] [-e shell|key|close] TITLE COMMAND [ARG...]" >&2; exit 2; }
+title=$1; shift
+w=${size%x*}; h=${size#*x}
+
+mac=; [ "$(uname -s)" = Darwin ] && mac=1
+if [ -z "$WAYLAND_DISPLAY$DISPLAY$mac" ]; then
+    IN_WINDOW=1 exec "$@"
+fi
+
+# "shell" and "key" run in your own shell with its settings (PATH ...); fish and others: plain sh
+sh=sh; flags=-c
+if [ "$end" != close ]; then
+    case ${SHELL##*/} in zsh|bash) sh=$SHELL; flags=-ic ;; esac
+fi
+# shellcheck disable=SC2016
+inner='end=$1; shift
+IN_WINDOW=1 "$@"; st=$?
+case $end in
+    shell) exec "${SHELL:-sh}" ;;
+    close) case $st in 0|130|143) exit 0 ;; esac ;;
+esac
+printf "\nPress any key to close…"
+stty -icanon -echo 2>/dev/null; dd bs=1 count=1 >/dev/null 2>&1; stty sane'
+set -- "$sh" "$flags" "$inner" open-window "$end" "$@"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+pick=
+if [ -n "$ROFI_TERMINAL" ] && have "$ROFI_TERMINAL"; then pick=$ROFI_TERMINAL
+elif [ -n "$WAYLAND_DISPLAY" ] && have foot; then pick=foot
+else
+    for t in "${TERMINAL%% *}" kitty alacritty wezterm ghostty konsole ptyxis gnome-terminal kgx \
+             xfce4-terminal xdg-terminal-exec x-terminal-emulator xterm; do
+        [ -n "$t" ] && [ "${t##*/}" != foot ] && have "$t" && { pick=$t; break; }
+    done
+fi
+
+case ${pick##*/} in
+    foot)           exec "$pick" -a "$ID" -T "$title" -w "$size" -- "$@" ;;
+    kitty)          exec "$pick" --class "$ID" --title "$title" -o remember_window_size=no \
+                         -o "initial_window_width=$w" -o "initial_window_height=$h" "$@" ;;
+    alacritty)      exec "$pick" --class "$ID" -T "$title" -e "$@" ;;
+    wezterm)        exec "$pick" start --always-new-process --class "$ID" -- "$@" ;;
+    ghostty)        exec "$pick" --gtk-single-instance=false "--title=$title" -e "$@" ;;
+    konsole)        exec "$pick" --separate -p "tabtitle=$title" -e "$@" ;;
+    gnome-terminal) exec "$pick" --wait --title="$title" -- "$@" ;;
+    ptyxis|kgx)     exec "$pick" -- "$@" ;;
+    xfce4-terminal) exec "$pick" --disable-server -T "$title" -x "$@" ;;
+    xdg-terminal-exec) exec "$pick" "$@" ;;
+    xterm)          exec "$pick" -name "$ID" -T "$title" -e "$@" ;;
+    ?*)             exec "$pick" -e "$@" ;;
+esac
+
+if [ -n "$mac" ]; then
+    line=
+    for a in "$@"; do line="$line '$(printf %s "$a" | sed "s/'/'\\\\''/g")'"; done
+    exec osascript -e 'on run argv' -e 'tell application "Terminal"' -e 'activate' \
+        -e 'do script (item 1 of argv)' -e 'end tell' -e 'end run' "$line"
+fi
+echo "open-window: no terminal found (install foot, or set ROFI_TERMINAL)" >&2
+have notify-send && notify-send -u critical "$title" "No terminal found. Install foot, or set ROFI_TERMINAL."
+exit 1

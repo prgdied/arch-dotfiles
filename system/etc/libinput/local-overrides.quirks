@@ -1,0 +1,11 @@
+# libinput quirks for this desktop. Install: sudo install -Dm644 <this file> /etc/libinput/local-overrides.quirks
+# Read when a device appears (for the stream pen: at the next stream connect).
+
+# Artemis / Samsung stylus through the streaming server's virtual pen.
+# libinput ignores the pen's BTN_TOUCH and counts contact from pressure: by default down at 5% (205 of
+# 4096) and up at 1% (41). Light stylus taps peak at about 20-160, so many clicks were dropped.
+# Values are raw pressure units: down at 30, up at 10. (15:5 on 12-10 also caught 15-22 pressure
+# flickers lasting <20 ms right after taps = extra clicks; real light taps peak at 35+.)
+[Streaming virtual pen]
+MatchName=libvirtualhid Pen Tablet
+AttrPressureRange=30:10
