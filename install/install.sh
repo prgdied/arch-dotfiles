@@ -1236,6 +1236,7 @@ if [[ -f "$MNT$hook" ]]; then
 fi
 
 as_user "xdg-user-dirs-update"
+in_chroot "mandb -q" >/dev/null 2>&1 || true      # "man -k word" works from the first start, not only after the nightly run
 # free books + a start page in ~/Documents/Guides, example pages for the tldr command (install/guides/)
 info "Adding the guides"
 guides=$(as_user 'd=$(xdg-user-dir DOCUMENTS); [ "$d" = "$HOME" ] && d=$HOME/Documents; echo "$d/Guides"' | tail -1)
