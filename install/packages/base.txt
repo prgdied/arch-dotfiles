@@ -27,3 +27,7 @@ fwupd
 
 # TPM2 unlock for encrypted installs (systemd-cryptenroll / sd-encrypt); cryptsetup comes with systemd
 tpm2-tss
+# Secure Boot (system/usr/local/bin/secure-boot): sign the boot files, ask shim to trust our key
+systemd-ukify
+sbsigntools
+mokutil

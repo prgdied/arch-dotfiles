@@ -35,7 +35,8 @@ Scope {
         : fpMessage
     readonly property bool secure: sessionLock.secure   // the lock is really on screen (Idle.qml: before sleep)
 
-    // lock background = the niri overview backdrop picked in skwd-wall
+    // lock background: what rofi "Lock Screen Image" wrote to ~/.config/lock-screen/image: a picture's path, "black" (new
+    // installs start with it) or "wallpaper". No such file: the niri overview backdrop picked in skwd-wall
     // (niri.backdrop in ~/.config/skwd-wall-v2/config.json); falls back to the
     // current wallpaper (pywal) when there is none or it follows the wallpaper.
     // Read fresh every time the screen locks: skwd rewrites its config by replacing the file,
@@ -44,11 +45,14 @@ Scope {
     // lock showed whatever the config said at the lock before. _choose() runs again when the reads land.
     property string wallpaper: ""
     function _pickWallpaper() {
-        _skwd.reload(); _wal.reload()
+        _skwd.reload(); _wal.reload(); _set.reload()
         _choose()
     }
     function _choose() {
-        var img = ""
+        var img = "", set = _set.loaded ? _set.text().trim() : ""
+        if (set === "black")     { wallpaper = ""; return }
+        if (set === "wallpaper") { wallpaper = _wal.text().trim(); return }
+        if (set !== "")          { wallpaper = set; return }     // picture deleted: black
         try {
             var n = JSON.parse(_skwd.text()).niri || {}
             if (!n.backdropFollowWallpaper) img = n.backdrop || ""   // overviewBackdrop not checked: backdrop.sh shows it either way
@@ -130,6 +134,16 @@ Scope {
         onFileChanged: reload()
         onLoaded: root._choose()
         path: Quickshell.env("HOME") + "/.cache/wal/wal"
+        printErrors: false
+    }
+
+    FileView {
+        id: _set
+        blockLoading: true
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: root._choose()
+        path: Quickshell.env("HOME") + "/.config/lock-screen/image"
         printErrors: false
     }
 

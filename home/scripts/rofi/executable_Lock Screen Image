@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# The picture behind the lock screen and the login screen.
+#   Lock Screen Image             ask: a picture, the wallpaper, or plain black
+#   Lock Screen Image FILE|wallpaper|black        set it directly          --current    say what is set
+# The lock screen changes at once. The login screen keeps its own copy (it can't read your home folder), so that
+# part asks for your password. New installs start black. Setting: ~/.config/lock-screen/image (this machine only).
+here=$(dirname "$(realpath "$0")")
+dir=${XDG_CONFIG_HOME:-$HOME/.config}/lock-screen
+say() { echo "$1"; [[ -t 1 ]] || notify-send -a "Lock Screen Image" -i preferences-desktop-wallpaper "Lock Screen Image" "$1"; }
+now=$(cat "$dir/image" 2>/dev/null)
+case $now in "") now_txt="the overview backdrop, else the wallpaper" ;; wallpaper) now_txt="the wallpaper" ;;
+    black) now_txt="black" ;; *) now_txt="your own picture" ;; esac
+[[ ${1:-} == --current ]] && { echo "$now_txt"; exit; }
+
+# second half, in a terminal window: the login screen's copy needs sudo
+if [[ ${1:-} == --login-screen ]]; then
+    echo "The lock screen is changed. Your password also changes the login screen (Ctrl+C: leave that one as it is)."
+    exec "$here/../sddm-sync-background.sh"
+fi
+
+pick=${1:-}
+if [[ -z $pick ]]; then
+    for _ in $(seq 20); do pgrep -x rofi >/dev/null || break; sleep 0.05; done   # started from rofi: let it close
+    pick=$(printf '%s\n' "Choose a picture" "Same as the wallpaper" "Black" | rofi -dmenu -i -no-custom -p "Lock screen" -mesg "Now: $now_txt") || exit 0
+    case $pick in
+        Choose*) start=$HOME/Pictures/; [[ -d $HOME/Pictures/Wallpapers ]] && start=$HOME/Pictures/Wallpapers/
+                 pick=$(zenity --file-selection --title="Picture for the lock screen" --filename="$start" \
+                        --file-filter="Pictures | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP") || exit 0 ;;
+        Same*)   pick=wallpaper ;;
+        Black)   pick=black ;;
+        *)       exit 0 ;;
+    esac
+fi
+
+mkdir -p "$dir"
+old=$(ls "$dir"/picture-* 2>/dev/null)
+if [[ $pick != black && $pick != wallpaper ]]; then
+    case $(file -Lb --mime-type -- "$pick" 2>/dev/null) in
+        image/png|image/jpeg|image/webp) ;;
+        *) say "Not a PNG, JPEG or WebP picture: $pick"; exit 1 ;;
+    esac
+    # a copy, so it stays when the original is moved; a new name each time, or the old one is shown from memory
+    copy="$dir/picture-$(date +%s%N)"
+    cp -- "$pick" "$copy" || { say "Couldn't copy $pick"; exit 1; }
+    pick=$copy
+fi
+printf '%s\n' "$pick" > "$dir/image.new" && mv "$dir/image.new" "$dir/image"
+[[ -n $old ]] && rm -f -- $old
+
+[[ -d /usr/share/sddm/themes/niri-lock ]] || { say "Lock screen changed."; exit; }
+if [[ -t 0 && -t 1 ]]; then exec "$0" --login-screen; fi
+exec "$here/lib/open-window" -e close "Lock Screen Image" "$here/$(basename "$0")" --login-screen

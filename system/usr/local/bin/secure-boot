@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# Secure Boot for this system: works with it on or off, no BIOS keys to clear.
+#
+#   secure-boot status            what is on, and what is still missing
+#   sudo secure-boot setup        prepare this system (the installer runs it when you choose Secure Boot)
+#   sudo secure-boot enroll       show the blue "MOK management" screen again at the next start
+#   sudo secure-boot tpm          unlock the encrypted disk with the TPM again (after a BIOS update; asks for the password)
+#   sudo secure-boot refresh      sign and copy the boot files again (a pacman hook does this after updates)
+#
+# How it fits together. Each step only starts what is signed:
+#   firmware -> shim (signed by Microsoft, from Fedora) -> systemd-boot -> one file with kernel + initramfs + options
+# The last two are signed with a key made on this PC (/etc/secureboot). shim trusts that key once you have approved it on the
+# blue screen. Kernel, initramfs and options are ONE signed file (UKI): separate files would leave the initramfs, which
+# handles the disk key, unsigned.
+# Encrypted disk: once Secure Boot is on, the TPM opens it, but only for this chain (PCR 7: Secure Boot + who signed what
+# was started, PCR 14: shim's own key list). "fixate-volume-key" makes the initramfs refuse a swapped-in disk.
+set -euo pipefail
+D=/etc/secureboot; SHIM=/usr/share/shim-signed; LOADER=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+CODE=12345678            # typed on the blue screen; it only confirms the request made here, so it needn't be secret
+PCRS=7+14
+info() { printf '\e[1;34m==>\e[0m %s\n' "$*"; }
+warn() { printf '\e[1;33m==> WARNING:\e[0m %s\n' "$*" >&2; }
+die()  { printf '\e[1;31m==> ERROR:\e[0m %s\n' "$*" >&2; exit 1; }
+root() { [[ $EUID -eq 0 ]] || die "run it with sudo"; }
+
+esp=/boot; mountpoint -q /efi && esp=/efi       # /efi: next to another system, kernels are then on their own /boot
+efivar() { od -An -tu1 -j4 -N1 "/sys/firmware/efi/efivars/$1" 2>/dev/null | tr -d ' ' || true; }
+sb_on()  { [[ $(efivar SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c) == 1 ]]; }
+trusted() { local o; o=$(mokutil --test-key "$D/mok.cer" 2>/dev/null || true); [[ $o == *"already enrolled"* ]]; }   # exits 1 when it is
+luks_dev() {   # the partition under / when it is encrypted
+    local m; m=$(findmnt -nro SOURCE /); [[ $m == /dev/mapper/* ]] || return 0
+    cryptsetup status "${m##*/}" 2>/dev/null | awk '$1=="device:" {print $2}'
+}
+has_tpm_slot() { local o; o=$(cryptsetup luksDump "$1" 2>/dev/null || true); [[ $o == *systemd-tpm2* ]]; }
+
+make_key() {
+    [[ -s $D/mok.key && -s $D/mok.crt && -s $D/mok.cer ]] && return
+    install -d -m700 "$D"
+    ( umask 077
+      openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 7300 -subj "/CN=Secure Boot key of $(cat /etc/hostname)/" \
+        -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=codeSigning" \
+        -keyout "$D/mok.key" -out "$D/mok.crt" 2>/dev/null
+      openssl x509 -in "$D/mok.crt" -outform DER -out "$D/mok.cer" )
+    info "Made this PC's own signing key ($D/mok.key: never give it away)"
+}
+
+presets() {    # every kernel gets a signed UKI instead of separate files; sets $changed
+    local p k id; id=$(cat "$D/id"); changed=()
+    for p in /etc/mkinitcpio.d/*.preset; do
+        k=$(basename "$p" .preset)
+        grep -q '^default_uki=' "$p" && continue
+        cp "$p" "$D/$k.preset.before"
+        sed -i -E -e "s|^#?default_uki=.*||; s|^#?fallback_uki=.*||" \
+            -e "s|^default_image=.*|#&\ndefault_uki=\"/boot/EFI/Linux/$id-$k.efi\"|" \
+            -e "s|^fallback_image=.*|#&\nfallback_uki=\"/boot/EFI/Linux/$id-$k-fallback.efi\"|" "$p"
+        grep -q '^default_uki=' "$p" || die "couldn't change $p"
+        changed+=("$k")
+    done
+}
+
+put() {    # put FILE DEST: never leaves a half-written boot file
+    install -Dm644 "$1" "$2.new" && sync "$2.new" && mv "$2.new" "$2"
+}
+loader() {     # shim, its key manager and the signed systemd-boot, on the EFI partition
+    local d dirs=("$esp/EFI/arch-shim")
+    # the fallback path is only ours when nothing else lives there (another system keeps its own)
+    [[ $(cat "$D/fallback" 2>/dev/null) == yes ]] && dirs+=("$esp/EFI/BOOT")
+    sbsign --key "$D/mok.key" --cert "$D/mok.crt" --output "$LOADER.signed" "$LOADER" >/dev/null 2>&1 || die "couldn't sign systemd-boot"
+    for d in "${dirs[@]}"; do
+        put "$LOADER.signed" "$d/grubx64.efi"          # the name shim looks for
+        put "$SHIM/mmx64.efi" "$d/mmx64.efi"
+        if [[ $d == */BOOT ]]; then put "$SHIM/shimx64.efi" "$d/BOOTX64.EFI"; else put "$SHIM/shimx64.efi" "$d/shimx64.efi"; fi
+    done
+}
+boot_entry() {
+    local part disk num old
+    part=$(findmnt -nro SOURCE "$esp"); disk=/dev/$(lsblk -ndo PKNAME "$part"); num=$(lsblk -ndo PARTN "$part" | tr -d ' ')
+    for old in $(efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).* Arch Linux (shim).*/\1/p'); do efibootmgr -q -b "$old" -B; done
+    efibootmgr -q --create --disk "$disk" --part "$num" --label "Arch Linux (shim)" --loader '\EFI\arch-shim\shimx64.efi' \
+        || { warn "couldn't add a boot entry; the firmware has to use its default one"; return; }
+    old=$(efibootmgr | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).* Arch Linux (shim).*/\1/p' | head -n1)
+    efibootmgr -q --bootnext "$old" || true       # also when the USB stick is still in
+}
+request() {    # ask shim to offer our key at the next start
+    trusted && { info "The key is already approved."; return; }
+    mokutil --generate-hash="$CODE" > "$D/.hash"
+    mokutil --import "$D/mok.cer" --hash-file "$D/.hash" >/dev/null || { rm -f "$D/.hash"; die "the firmware didn't take the request (mokutil)"; }
+    rm -f "$D/.hash"
+}
+howto() {
+    cat <<EOF
+
+  At the next start a blue screen appears ONCE (press a key within 10 seconds):
+      Enroll MOK  >  Continue  >  Yes  >  password  $CODE  >  Reboot
+  After that, turn Secure Boot on in the BIOS whenever you like, or leave it off: both work.
+  On a Surface choose "Microsoft & 3rd party CA". Missed the blue screen?  sudo secure-boot enroll
+
+EOF
+}
+
+vk_hash() {    # vk_hash DEVICE NAME KEYFILE: what fixate-volume-key= compares (same value systemd measures)
+    local t; t=$(mktemp -d /run/secureboot.XXXX)
+    cryptsetup luksDump -q --dump-volume-key --volume-key-file "$t/vk" --key-file "$3" "$1" >/dev/null || { rm -rf "$t"; return 1; }
+    python3 -I - "$t/vk" "cryptsetup:$2:$(cryptsetup luksUUID "$1")" <<'PY'
+import hashlib, hmac, sys
+print(hmac.new(open(sys.argv[1], "rb").read(), sys.argv[2].encode(), hashlib.sha256).hexdigest())
+PY
+    shred -u "$t/vk"; rmdir "$t"
+}
+
+setup() {
+    root
+    local cmdline="" id=arch fallback="" dev key hash opts uuid
+    while (( $# )); do case $1 in
+        --cmdline) cmdline=$2; shift 2 ;;  --id) id=$2; shift 2 ;;  --keep-fallback) fallback=no; shift ;;
+        *) die "unknown option $1" ;; esac; done
+    [[ -d /sys/firmware/efi/efivars ]] || die "this system wasn't started in UEFI mode"
+    for c in sbsign ukify mokutil openssl efibootmgr mkinitcpio; do command -v $c >/dev/null || die "$c is missing: sudo pacman -S sbsigntools systemd-ukify mokutil"; done
+    [[ -f $SHIM/shimx64.efi ]] || die "shim is missing: yay -S shim-signed-bin"
+    [[ -f $esp/loader/loader.conf ]] || die "this only works with systemd-boot"
+    if [[ -z $fallback ]]; then     # systemd-boot's own copy there can be replaced, anything else not
+        fallback=yes; [[ -f $esp/EFI/BOOT/BOOTX64.EFI ]] && ! grep -qa 'systemd-boot' "$esp/EFI/BOOT/BOOTX64.EFI" \
+            && ! cmp -s "$esp/EFI/BOOT/BOOTX64.EFI" "$SHIM/shimx64.efi" && fallback=no
+    fi
+    make_key
+    echo "$id" > "$D/id"; echo "$fallback" > "$D/fallback"
+
+    [[ -n $cmdline ]] || cmdline=$(sed -E 's/(^| )(initrd|BOOT_IMAGE)=[^ ]*//g' /proc/cmdline)
+    dev=$(luks_dev)
+    if [[ -n $dev ]]; then
+        key=$D/disk.key
+        if [[ ! -s $key ]]; then
+            ( umask 077; head -c 64 /dev/urandom > "$key" )
+            info "Type the disk password (once, so the TPM can be set up after Secure Boot is on)"
+            cryptsetup luksAddKey "$dev" "$key" || { rm -f "$key"; die "the disk password wasn't accepted, nothing was changed"; }
+        fi
+        uuid=$(cryptsetup luksUUID "$dev"); hash=$(vk_hash "$dev" "$(basename "$(findmnt -nro SOURCE /)")" "$key") || die "couldn't read the disk's key"
+        opts=$(grep -oE "rd\.luks\.options=$uuid=[^ ]*" <<<"$cmdline" | head -n1 | cut -d= -f3- || true)
+        opts=$(tr , '\n' <<<"$opts" | grep -vE '^(tpm2-device|fixate-volume-key)=|^$' | paste -sd,)
+        [[ -e /sys/class/tpm/tpm0 ]] && opts+="${opts:+,}tpm2-device=auto"
+        opts+="${opts:+,}fixate-volume-key=$hash"
+        cmdline="$(sed -E "s/(^| )rd\.luks\.options=$uuid=[^ ]*//g" <<<"$cmdline") rd.luks.options=$uuid=$opts"
+    fi
+    # systemd 263 starts this before the TPM's device is there: a red "FAILED" at every start (harmless, but it looks broken)
+    install -d /etc/systemd/system/systemd-tpm2-setup-early.service.d
+    printf '%s\n' "# written by secure-boot: wait for the TPM's device" "[Unit]" "Wants=dev-tpmrm0.device" "After=dev-tpmrm0.device" \
+        > /etc/systemd/system/systemd-tpm2-setup-early.service.d/10-wait-for-tpm.conf
+    install -d /etc/kernel
+    tr -s ' ' <<<"$cmdline" | sed 's/^ //; s/ $//' > /etc/kernel/cmdline
+    printf '%s\n' "# written by secure-boot: every kernel image is signed with this PC's key" "[UKI]" "SecureBootSigningTool=sbsign" \
+        "SecureBootPrivateKey=$D/mok.key" "SecureBootCertificate=$D/mok.crt" > /etc/kernel/uki.conf
+
+    info "Building signed boot files"
+    install -d /boot/EFI/Linux
+    presets
+    mkinitcpio -P >"$D/mkinitcpio.log" 2>&1 || { tail -15 "$D/mkinitcpio.log" >&2; undo_presets; die "building the boot files failed; the old ones still work"; }
+    local f; for f in /etc/mkinitcpio.d/*.preset; do
+        f="/boot/EFI/Linux/$id-$(basename "$f" .preset).efi"
+        sbverify --cert "$D/mok.crt" "$f" >/dev/null 2>&1 || { undo_presets; die "$f isn't signed; the old boot files still work"; }
+    done
+    loader
+    # the menu now shows the signed files (systemd-boot finds them by itself). The unsigned entries go: with Secure Boot on
+    # they can't start. Kept for looking back: $D/entries
+    install -d "$D/entries"
+    for f in /boot/loader/entries/"$id".conf /boot/loader/entries/"$id"-{fallback,surface}.conf; do [[ -f $f ]] && mv "$f" "$D/entries/"; done
+    local def=linux; [[ -f /boot/EFI/Linux/$id-linux-surface.efi ]] && def=linux-surface
+    cp "$esp/loader/loader.conf" "$D/loader.conf.before"
+    sed -i "s/^default .*/default  $id-$def.efi/; s/^editor .*/editor   no/" "$esp/loader/loader.conf"
+    rm -f /boot/initramfs-*.img
+    boot_entry
+    touch "$D/enabled"
+    ( request ) || warn "the blue screen couldn't be requested; later: sudo secure-boot enroll"
+    if [[ -n $dev ]] && has_tpm_slot "$dev"; then
+        # a TPM key made with Secure Boot off opens for any system started on this PC: drop it, a better one follows
+        systemd-cryptenroll --wipe-slot=tpm2 "$dev" >/dev/null && info "Until Secure Boot is on, the disk password is asked at every start."
+    fi
+    systemctl enable -q secure-boot-tpm.service 2>/dev/null || true
+    info "Secure Boot is prepared."
+}
+undo_presets() { local p; for p in "$D"/*.preset.before; do [[ -f $p ]] && mv "$p" "/etc/mkinitcpio.d/$(basename "$p" .before)"; done; rm -rf /boot/EFI/Linux/"$(cat "$D/id")"-*.efi; }
+
+refresh() {
+    root; [[ -f $D/enabled ]] || exit 0
+    presets; local k; for k in "${changed[@]}"; do info "Signing kernel $k"; mkinitcpio -p "$k" >/dev/null 2>&1 || warn "mkinitcpio -p $k failed"; rm -f "/boot/initramfs-$k.img" "/boot/initramfs-$k-fallback.img"; done
+    loader
+}
+
+tpm() {     # tpm [KEYFILE]: replace the TPM key with one for the running, verified system
+    root
+    local dev unlock=(); dev=$(luks_dev); [[ -n $dev ]] || die "the disk isn't encrypted"
+    [[ -e /sys/class/tpm/tpm0 ]] || die "no TPM in this PC"
+    sb_on || die "Secure Boot is off. Turn it on in the BIOS first: without it the TPM would open the disk for anyone."
+    trusted || die "this PC's key isn't approved yet: sudo secure-boot enroll, then restart"
+    [[ -n ${1:-} ]] && unlock=(--unlock-key-file="$1")
+    systemd-cryptenroll "${unlock[@]}" --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=$PCRS "$dev"
+}
+tpm_auto() {    # secure-boot-tpm.service, at the first start with Secure Boot on
+    root; [[ -s $D/disk.key ]] || exit 0
+    sb_on && trusted || { echo "Secure Boot isn't on yet, or the key isn't approved"; exit 0; }
+    local dev; dev=$(luks_dev); [[ -n $dev ]] || exit 0
+    tpm "$D/disk.key"
+    cryptsetup luksRemoveKey "$dev" "$D/disk.key" && shred -u "$D/disk.key"      # only needed for this
+    echo "The TPM opens the disk from the next start on."
+}
+
+status() {
+    local dev; sb_on && echo "Secure Boot:     on" || echo "Secure Boot:     off"
+    if [[ ! -f /etc/kernel/uki.conf || ! -d $D ]]; then echo "This system:     not prepared (sudo secure-boot setup)"; return; fi
+    if [[ $EUID -ne 0 ]]; then echo "This system:     prepared (more with sudo)"; return; fi
+    trusted && echo "This PC's key:   approved" || echo "This PC's key:   not approved yet (blue screen at the next start; missed it: sudo secure-boot enroll)"
+    dev=$(luks_dev); [[ -n $dev ]] || { echo "Disk:            not encrypted"; return; }
+    if has_tpm_slot "$dev"; then echo "Encrypted disk:  opened by the TPM, only for this signed system (asks for the password if that changed)"
+    elif [[ -s $D/disk.key ]]; then echo "Encrypted disk:  asks for the password; opens by itself once Secure Boot is on"
+    else echo "Encrypted disk:  asks for the password (TPM: sudo secure-boot tpm)"; fi
+}
+
+case ${1:-status} in
+    setup) shift; setup "$@"; [[ -n ${QUIET:-} ]] || howto ;;
+    enroll) root; request; trusted || howto ;;
+    tpm) tpm ;;  tpm-auto) tpm_auto ;;  refresh) refresh ;;  status) status ;;
+    *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

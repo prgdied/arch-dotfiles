@@ -1,0 +1,12 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/systemd/boot/efi/systemd-bootx64.efi
+Target = usr/share/shim-signed/*
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Signing the boot files (Secure Boot)...
+When = PostTransaction
+Exec = /usr/local/bin/secure-boot refresh

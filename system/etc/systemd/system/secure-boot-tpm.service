@@ -1,0 +1,12 @@
+[Unit]
+Description=Let the TPM open the encrypted disk, now that Secure Boot is on (once)
+ConditionPathExists=/etc/secureboot/disk.key
+ConditionSecurity=uefi-secureboot
+ConditionSecurity=tpm2
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/secure-boot tpm-auto
+
+[Install]
+WantedBy=multi-user.target

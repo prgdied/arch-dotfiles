@@ -22,9 +22,9 @@ pywal colors that follow your wallpaper, and a one-shot installer.
    - installs niri, Umbriel or both (default; answers file `DESKTOPS=both|niri|umbriel`)
    - installs the desktop (~5.5 GB) and the optional apps you pick (~11 GB if all): all, none, or
      by number from a list (office, creative, gaming, VMs, Docker, emulators, mic cleanup, Lossless Scaling…)
-   - optional **disk encryption** (LUKS2 on / and /home): unlocks by itself with the TPM if the PC
-     has one (remote reboots keep working), else asks for the password; prints a recovery key and
-     leaves it in `~/DISK-ENCRYPTION.txt`
+   - optional **disk encryption** (LUKS2 on / and /home): asks for a disk password at every start, or unlocks by
+     itself once Secure Boot is on (see below). Shows a recovery key at the end and leaves it in `~/DISK-ENCRYPTION.txt`
+   - optional **Secure Boot** support, see [below](#secure-boot-and-disk-encryption)
    - detects your CPU microcode and GPU drivers (AMD / Intel / NVIDIA / VM)
    - sets up systemd-boot, NetworkManager, sddm, zram swap, and this dotfiles repo via
      [chezmoi](https://chezmoi.io)
@@ -79,15 +79,40 @@ With the streaming group (Sunshine) picked, the installer asks two more question
 
      > **Security:** less safe than the other two. Your account is logged in and its programs are
      > running before anyone types a password, and for a moment at startup the screen isn't locked yet.
-     > With disk encryption and a TPM, the lock screen is all that protects your files. Leave it off on
+     > When the disk unlocks by itself, the lock screen is all that protects your files. Leave it off on
      > laptops and where people you don't trust can get to the PC.
      > Turn it off: `sudo rm /etc/sddm.conf.d/20-autologin.conf`
 
-  Encrypted disk without a TPM: the PC waits for the disk password at every start, so it can't be
-  started remotely.
+  Encrypted disk that asks for its password (no Secure Boot, or no TPM): the PC waits for it at every start, so it
+  can't be started remotely.
 
 Set a Sunshine username and password and pair your device once at the PC first.
 (Answers file: `WOL=yes`, `AUTOLOGIN=ondemand` with `SSH=yes`, or `AUTOLOGIN=yes`.)
+
+### Secure Boot and disk encryption
+
+The USB stick itself only starts with **Secure Boot off**. The installed system works either way if you answer yes to
+*Get it ready for Secure Boot?*
+
+1. Turn Secure Boot off in the BIOS and install.
+2. The first start shows a blue screen once: press a key within 10 seconds, then *Enroll MOK > Continue > Yes >*
+   password `12345678` *> Reboot*. It approves a signing key made on this PC. It needs a keyboard.
+3. Turn Secure Boot on in the BIOS whenever you like, or never. On a Surface: *Microsoft & 3rd party CA*.
+
+`sudo secure-boot status` says what is on and what is missing; `sudo secure-boot enroll` brings the blue screen back.
+Kernel updates are signed by themselves. Already installed without it: `sudo secure-boot setup`.
+
+**Encryption without Secure Boot is only safe with a password at every start.** A PC can also unlock the disk by itself
+(TPM), but without Secure Boot it does that for whoever starts it, also from their own USB stick. So:
+
+| | At every start | Whole PC stolen while it was off |
+|---|---|---|
+| Encrypted | disk password | files are safe |
+| Encrypted + Secure Boot on + TPM | nothing to type | thief gets as far as the login screen |
+| Encrypted, TPM without Secure Boot (`TPM_UNLOCK=yes`) | nothing to type | **files can be read** |
+
+A BIOS update can make the TPM refuse once: type the disk password, then `sudo secure-boot tpm`.
+How it works: comments at the top of [`secure-boot`](system/usr/local/bin/secure-boot).
 
 ### Dual boot (next to Windows or another Linux)
 
@@ -127,7 +152,7 @@ With Windows on the disk the hardware clock is kept in local time like Windows d
 show the right time (two Linux systems both use UTC).
 
 If the PC boots straight into the other system (after a Windows update or a firmware reset), choose
-**Linux Boot Manager** in the PC's boot menu (often F12 / F11 / Esc at power-on) or move it to
+**Linux Boot Manager** (or **Arch Linux (shim)**, with Secure Boot support) in the PC's boot menu (often F12 / F11 / Esc at power-on) or move it to
 the top of the BIOS boot order.
 
 Offline ISO and running it in a VM (virt-manager settings, black screen and cursor
@@ -141,6 +166,7 @@ Unattended installs: copy `install/answers.example.conf`, fill it in, then run
 - **Wallpapers:** put images in `~/Pictures/Wallpapers/`, then press `Mod+T` to pick one
   (`Mod+Shift+T` for a random one). Colors follow the wallpaper; until then the desktop
   uses Gruvbox Dark.
+- **Lock screen and login screen:** black until you pick a picture with rofi > Scripts > *Lock Screen Image*.
 - **Monitors:** niri detects them automatically. To pin modes or scaling, add `output`
   blocks to `~/.config/niri/config.kdl` (`niri msg outputs` lists names and modes).
   Umbriel: `[output.NAME]` blocks in `~/.config/umbriel/config.toml` (`umbriel outputs`).

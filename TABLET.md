@@ -12,7 +12,7 @@ and voice sections**; those are starting points, not finished features.
   has one USB-C port, so a hub helps: USB stick + keyboard).
 - **Back up first**: the default erases the whole disk. To keep Windows, read *Dual boot* in the [README](README.md) and
   save the BitLocker recovery key.
-- **Secure Boot off**: hold Volume Up while pressing Power for the Surface's firmware settings. Boot from USB:
+- **Secure Boot off** (it can go back on after installing, see the [README](README.md)): hold Volume Up while pressing Power for the Surface's firmware settings. Boot from USB:
   hold Volume Down while pressing Power.
 - **Offline or online ISO?** Both give the same desktop. The offline one needs no network and is much faster.
 - **Umbriel by touch:** a plain Umbriel can't scroll its overview by finger
@@ -36,7 +36,9 @@ and voice sections**; those are starting points, not finished features.
    Session=umbriel
    ```
    (or `Session=niri`)
-3. **Disk encryption** unlocks by itself with the TPM. If that ever fails, it asks for a password at boot: keyboard needed.
+3. **Disk encryption** asks for a password at every start, and there is no on-screen keyboard at that point. It only unlocks by
+   itself with Secure Boot on (say yes to *Get it ready for Secure Boot?*), or less safely with `TPM_UNLOCK=yes`. After a
+   firmware update it can ask once: keep a keyboard around. Not tried on a real tablet yet.
 4. **Kernel.** Surface Go models get the normal kernel; per the linux-surface project, their touchscreen and pen don't need
    the special one. Surface Pro 4 and later: online ISO, which adds the linux-surface kernel. Cameras may not work:
    check the [linux-surface wiki](https://github.com/linux-surface/linux-surface/wiki/Supported-Devices-and-Features).

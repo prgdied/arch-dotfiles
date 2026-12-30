@@ -1,6 +1,8 @@
 # AUR packages the desktop needs (installed with yay).
 yay
 quickshell-git
+# the Microsoft-signed first boot step for Secure Boot (Fedora's build), used by secure-boot
+shim-signed-bin
 skwd-wall-v2-bin
 python-pywal
 papirus-folders

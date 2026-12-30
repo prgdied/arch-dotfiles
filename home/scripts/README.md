@@ -8,7 +8,7 @@ Deployed to `~/scripts` by chezmoi (this README stays in the repo only).
 | `touch-mode.sh` | touch mode on/off, options menu, gesture/controller bind editor |
 | `touch-screenshot.sh` | tap/drag screenshot for touch and controller |
 | `sunshine-prep.sh` | Sunshine stream start/end hook (wake outputs, hold off idle lock) + `wake-watch` so streaming works with idle screens off ([details below](#sunshine-prepsh)) |
-| `sddm-sync-background.sh` | copy the lock-screen background into the SDDM theme |
+| `sddm-sync-background.sh` | copy the lock screen's picture into the SDDM theme (rofi *Lock Screen Image* runs it) |
 | `keyring-unlock.py` | unlock the running GNOME Keyring's login collection from stdin |
 | `rofi-contrast.py` | readable text colour for rofi's selected row, whatever the wallpaper |
 | `waydroid-controller` | re-announce the 8BitDo dongle so Waydroid sees it |

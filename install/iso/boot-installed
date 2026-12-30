@@ -11,6 +11,24 @@ esp=$(blkid -t PARTLABEL=arch-boot -o device 2>/dev/null | grep "^$disk" | head 
 [[ -n "$esp" ]] || { echo "Found $root but no boot partition on $disk."; exit 1; }
 mnt=$(mktemp -d); mount -o ro "$esp" "$mnt"; trap 'umount "$mnt" 2>/dev/null || true' EXIT
 entry=$(ls "$mnt"/loader/entries/arch*.conf 2>/dev/null | grep -v fallback | head -1 || true)
+uki=$(ls "$mnt"/EFI/Linux/arch*.efi 2>/dev/null | grep -v fallback | sort | tail -1 || true)
+if [[ ! -f "$entry" && -f "$uki" ]]; then       # prepared for Secure Boot: kernel, initramfs and options in one file
+    python3 -I - "$uki" <<'PY'
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3c)[0]
+n, opt = struct.unpack_from("<H", d, pe + 6)[0], struct.unpack_from("<H", d, pe + 20)[0]
+for i in range(n):
+    o = pe + 24 + opt + 40 * i
+    name = d[o:o + 8].rstrip(b"\0").decode()
+    size, _, raw, at = struct.unpack_from("<IIII", d, o + 8)
+    if name in (".linux", ".initrd", ".cmdline"):
+        open("/tmp/boot-installed" + name, "wb").write(d[at:at + min(size, raw)])
+PY
+    kexec -l /tmp/boot-installed.linux --initrd=/tmp/boot-installed.initrd --command-line="$(tr -d '\0\n' < /tmp/boot-installed.cmdline)"
+    echo "Starting the installed system on $disk (you can remove the USB stick now)..."
+    systemctl kexec; exit
+fi
 [[ -f "$entry" ]] || { echo "No boot entry on $esp."; exit 1; }
 kernel="$mnt$(awk '/^linux/{print $2}' "$entry")"
 options=$(sed -n 's/^options *//p' "$entry")

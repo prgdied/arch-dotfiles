@@ -314,10 +314,16 @@ esac
 [[ ${#app_sel[@]} -gt 0 ]] && INSTALL_APPS=yes || INSTALL_APPS=no
 apps_txt=$( [[ ${APPS,,} == all || ${APPS,,} == none ]] && echo "${APPS,,}" || (IFS=,; echo "${app_sel[*]}") )
 
-# Disk encryption (LUKS2 on / and /home). / unlocks with the TPM when there is one (no typing, so
-# remote reboots still work), else with the disk password; /home unlocks with a key file kept inside
-# the encrypted /. A recovery key is generated and shown at the end.
-ask_yn ENCRYPT "Encrypt the disk (LUKS2; unlocks with the TPM if this PC has one, else a password)? y/n" "n"
+# Disk encryption (LUKS2 on / and /home). / asks for the disk password; /home unlocks with a key file kept inside the
+# encrypted /. A recovery key is generated and shown at the end. The TPM can type the password for you, but that only
+# protects a stolen PC while Secure Boot is on (without it the TPM hands the key to any system started on this PC). So:
+#   SECURE_BOOT=yes   password until Secure Boot is turned on in the BIOS, from then on the TPM (system/usr/local/bin/secure-boot)
+#   TPM_UNLOCK=yes    TPM right away, without Secure Boot: convenient, weak
+if [[ -z ${ENCRYPT:-} && ${ASSUME_YES:-no} != yes ]]; then
+    printf '\n  Disk encryption keeps your files unreadable if the PC or its disk is stolen. You type a disk password at every\n'
+    printf '  start. %sWithout a password it is only safe with Secure Boot on%s (next question).\n' "$c_warn" "$c_off"
+fi
+ask_yn ENCRYPT "Encrypt the disk? y/n" "n"
 has_tpm=no; [[ -e /sys/class/tpm/tpm0 ]] && has_tpm=yes
 if [[ $ENCRYPT == yes ]]; then
     if [[ -z ${LUKS_PASSWORD:-} ]]; then
@@ -325,9 +331,28 @@ if [[ $ENCRYPT == yes ]]; then
         if [[ $LUKS_SAME == yes ]]; then LUKS_PASSWORD=$USER_PASSWORD
         else ask_password LUKS_PASSWORD "Disk password"; fi
     fi
-    enc_txt="yes, $([[ $has_tpm == yes ]] && echo "TPM2 auto-unlock + password" || echo "password at boot (no TPM found)")"
-else
-    enc_txt=no
+fi
+if [[ -z ${SECURE_BOOT:-} && ${ASSUME_YES:-no} != yes ]]; then
+    printf '\n  Secure Boot is off now (this USB stick needs that). The new system can be made ready for it: turn it on in the\n'
+    printf '  BIOS afterwards, or leave it off, both work. The first start then shows a blue screen once, to approve this\n'
+    printf "  PC's own key; the steps are shown at the end. It needs a keyboard.\n"
+fi
+ask_yn SECURE_BOOT "Get it ready for Secure Boot? y/n" "$([[ $ENCRYPT == yes ]] && echo y || echo n)"
+# unlock = password | secureboot (password until Secure Boot is on, then the TPM) | tpm (right away)
+unlock=password enc_txt=no
+if [[ $ENCRYPT == yes ]]; then
+    if [[ $has_tpm == no ]]; then enc_txt="yes, password at every start (no TPM found)"
+    elif [[ $SECURE_BOOT == yes ]]; then
+        unlock=secureboot; enc_txt="yes, password at every start until Secure Boot is on, then by itself (TPM)"
+    else
+        if [[ -z ${TPM_UNLOCK:-} && ${ASSUME_YES:-no} != yes ]]; then
+            printf '\n  This PC can unlock the disk by itself (TPM). %sWithout Secure Boot, someone who steals the whole PC can then\n' "$c_warn"
+            printf '  get at your files%s; it only protects a disk that is taken out. "n" = type the password at every start.\n' "$c_off"
+        fi
+        ask_yn TPM_UNLOCK "Unlock without a password anyway? y/n" "n"
+        [[ $TPM_UNLOCK == yes ]] && unlock=tpm
+        [[ $unlock == tpm ]] && enc_txt="yes, unlocks by itself (TPM; weak without Secure Boot)" || enc_txt="yes, password at every start"
+    fi
 fi
 
 # Reaching this PC while nobody is at it (asked with the remote / streaming groups; SSH / AUTOLOGIN /
@@ -390,14 +415,15 @@ case $AUTOLOGIN in
     *) die "AUTOLOGIN must be no, ondemand or yes (got: $AUTOLOGIN)" ;;
 esac
 login_txt=$AUTOLOGIN; [[ $AUTOLOGIN == ondemand ]] && login_txt="on request over SSH"
-if [[ $AUTOLOGIN == ondemand && $ENCRYPT == yes && $has_tpm != yes ]]; then
-    warn "No TPM: the PC waits for the disk password at every start, before SSH is up. Someone has to type it at the PC."
+until_sb=""; [[ $unlock == secureboot ]] && until_sb=" until Secure Boot is on"
+if [[ $AUTOLOGIN == ondemand && $ENCRYPT == yes && $unlock != tpm ]]; then
+    warn "The PC waits for the disk password at every start$until_sb, before SSH is up. Someone has to type it at the PC."
 fi
 if [[ $AUTOLOGIN == yes && $ENCRYPT == yes ]]; then
-    if [[ $has_tpm == yes ]]; then
+    if [[ $unlock == tpm ]]; then
         warn "The TPM unlocks the disk by itself, so with automatic login only the lock screen protects your files."
     else
-        warn "No TPM: the PC waits for the disk password at every start, before the network is up."
+        warn "The PC waits for the disk password at every start$until_sb, before the network is up."
         warn "Waking it remotely won't get you to the desktop unless someone types that password."
     fi
 fi
@@ -421,6 +447,7 @@ cat <<EOF
   Desktop   : ${desk_txt}
   Apps      : ${apps_txt}     Offline: $OFFLINE
   Encrypt   : ${enc_txt}
+  Secure Boot: $([[ $SECURE_BOOT == yes ]] && echo "ready for it (off or on, your choice)" || echo "not prepared, leave it off")
   Remote    : SSH: ${SSH}, automatic login: ${login_txt}, Wake-on-LAN: ${WOL}
   Dotfiles  : $DOTFILES_REPO
 
@@ -661,7 +688,7 @@ root_uuid=$(blkid -s UUID -o value "$DEV_ROOT")
 root_args="root=UUID=$root_uuid"
 if [[ $ENCRYPT == yes ]]; then
     luks_uuid=$(blkid -s UUID -o value "$P_ROOT")
-    luks_opts=discard; [[ $has_tpm == yes ]] && luks_opts+=",tpm2-device=auto"
+    luks_opts=discard; [[ $unlock == tpm ]] && luks_opts+=",tpm2-device=auto"
     root_args="rd.luks.name=$luks_uuid=root rd.luks.options=$luks_uuid=$luks_opts root=/dev/mapper/root"
 fi
 initrds=""; for u in "${ucode[@]}"; do initrds+="initrd  /$u.img"$'\n'; done
@@ -681,6 +708,7 @@ console-mode max
 editor   no
 EOF
 for kind in "" "-fallback"; do
+    [[ -n $kind && ! -f $MNT/boot/initramfs-linux$kind.img ]] && continue      # mkinitcpio builds none by default since 2025
     cat > "$MNT/boot/loader/entries/$entry_id$kind.conf" <<EOF
 title   ${entry_title}${kind:+ (fallback initramfs)}
 linux   /vmlinuz-linux
@@ -780,13 +808,18 @@ if [[ $ENCRYPT == yes ]]; then
     recovery_key=$(in_chroot "systemd-cryptenroll --unlock-key-file=/root/.luks-pw --recovery-key $P_ROOT" 2>/dev/null \
                    | grep -E -o '([a-z]{8}-){7}[a-z]{8}' | head -1 || true)
     [[ -n $recovery_key ]] || warn "Couldn't create a LUKS recovery key; the disk password still works."
-    if [[ $has_tpm == yes ]]; then
+    if [[ $unlock == secureboot ]]; then      # a second key, for "secure-boot" to set up the TPM later; it deletes it then
+        install -d -m700 "$MNT/etc/secureboot"
+        ( umask 077; head -c 64 /dev/urandom > "$MNT/etc/secureboot/disk.key" )
+        cryptsetup luksAddKey --key-file="$pwfile" "$P_ROOT" "$MNT/etc/secureboot/disk.key"
+    fi
+    if [[ $unlock == tpm ]]; then
         # bound to PCR 7 (Secure Boot state): survives kernel updates; after firmware/Secure Boot
         # changes it asks for the password once, then re-enroll (see ~/DISK-ENCRYPTION.txt)
         if in_chroot "systemd-cryptenroll --unlock-key-file=/root/.luks-pw --tpm2-device=auto --tpm2-pcrs=7 $P_ROOT" >/dev/null 2>&1; then
             info "TPM2 enrolled: / unlocks by itself at boot"
         else
-            warn "TPM2 enrollment failed; / will ask for the disk password at boot."; has_tpm=no
+            warn "TPM2 enrollment failed; / will ask for the disk password at boot."; unlock=password
         fi
     fi
     shred -u "$pwfile"
@@ -986,14 +1019,30 @@ fi
 as_user "wal -n -s -t -e -q --theme $stage/theme.json && python3 \$HOME/scripts/rofi-contrast.py" || warn "pywal theme failed; colors fall back to defaults."
 rm -rf "${MNT:?}$stage"
 
-# login screen theme matching the lock screen (background: the default wallpaper until
-# ~/scripts/sddm-sync-background.sh copies the user's own)
+# login screen theme matching the lock screen. Both start black; rofi "Lock Screen Image" sets a picture for both.
 sys_src="$MNT/home/$USERNAME/.local/share/chezmoi/system"
 if [[ -d "$sys_src/usr/share/sddm/themes/niri-lock" ]]; then
     cp -r "$sys_src/usr/share/sddm/themes/niri-lock" "$MNT/usr/share/sddm/themes/"
     install -Dm644 "$sys_src/etc/sddm.conf.d/10-theme.conf" "$MNT/etc/sddm.conf.d/10-theme.conf"
-    wp=$(ls "$SCRIPT_DIR"/wallpapers/* 2>/dev/null | head -1)
-    [[ -n "$wp" ]] && install -m644 "$wp" "$MNT/usr/share/sddm/themes/niri-lock/background"
+fi
+as_user "mkdir -p ~/.config/lock-screen && echo black > ~/.config/lock-screen/image"
+
+# Secure Boot: shim + signed boot files (after the AUR step: shim-signed-bin comes from there on online installs)
+if [[ -d $sys_src ]]; then      # always there, so it can also be set up later: sudo secure-boot setup
+    install -Dm755 "$sys_src/usr/local/bin/secure-boot" "$MNT/usr/local/bin/secure-boot"
+    install -Dm644 "$sys_src/etc/systemd/system/secure-boot-tpm.service" "$MNT/etc/systemd/system/secure-boot-tpm.service"
+    install -Dm644 "$sys_src/etc/pacman.d/hooks/95-secure-boot.hook" "$MNT/etc/pacman.d/hooks/95-secure-boot.hook"
+fi
+if [[ $SECURE_BOOT == yes ]]; then
+    info "Getting ready for Secure Boot"
+    sb_entry="$MNT/boot/loader/entries/$entry_id.conf"
+    sb_args=(--id "$entry_id" --cmdline "$(sed -n 's/^options *//p' "$sb_entry")")
+    [[ $INSTALL_MODE == free ]] && sb_args+=(--keep-fallback)
+    if ! arch-chroot "$MNT" env QUIET=1 secure-boot setup "${sb_args[@]}"; then
+        warn "Secure Boot could NOT be prepared: leave it off in the BIOS. The system itself is fine."
+        warn "Try again on the new system: sudo secure-boot setup"
+        SECURE_BOOT=no; [[ $unlock == secureboot ]] && unlock=password
+    fi
 fi
 
 # Automatic login. The lock screen is what makes this acceptable: niri and Umbriel run
@@ -1085,12 +1134,17 @@ fi
 
 if [[ $ENCRYPT == yes ]]; then
     note="/home/$USERNAME/DISK-ENCRYPTION.txt"
-    if [[ $has_tpm == yes ]]; then
-        unlock_txt="automatic with the TPM; if the TPM refuses (BIOS update, Secure Boot change, other
-hardware) it asks for the disk password."
-    else
-        unlock_txt="the disk password at every boot (no TPM)."
-    fi
+    reenroll="sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 $P_ROOT"
+    case $unlock in
+        tpm) unlock_txt="automatic with the TPM; if the TPM refuses (BIOS update, Secure Boot change, other
+hardware) it asks for the disk password. Without Secure Boot this does NOT protect the files if the
+whole PC is stolen. To type the password at every start instead:
+    sudo systemd-cryptenroll --wipe-slot=tpm2 $P_ROOT" ;;
+        secureboot) reenroll="sudo secure-boot tpm"
+            unlock_txt="the disk password at every start, until Secure Boot is on (BIOS). From the second start
+after that the TPM opens it, but only for this signed system. Check: sudo secure-boot status" ;;
+        *) unlock_txt="the disk password at every start." ;;
+    esac
     {
         echo "This system's disk is encrypted (LUKS2): / on $P_ROOT, /home on $P_HOME."
         echo
@@ -1103,8 +1157,10 @@ hardware) it asks for the disk password."
         echo ">>> Store this key somewhere safe (password manager, paper), then delete this file. <<<"
         echo "Without the password AND without the recovery key, the data is lost for good."
         echo
-        echo "Re-enroll the TPM after it stopped working (asks for the disk password):"
-        echo "    sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 $P_ROOT"
+        if [[ $unlock != password ]]; then
+            echo "Set up the TPM again after it stopped working (asks for the disk password):"
+            echo "    $reenroll"
+        fi
         echo "Change the disk password:   sudo cryptsetup luksChangeKey $P_ROOT"
     } > "$MNT$note"
     in_chroot "chown $USERNAME: $note && chmod 600 $note"
@@ -1132,6 +1188,13 @@ if [[ $ENCRYPT == yes ]]; then
     printf '\n%s==> Disk encryption:%s recovery key (also in ~/DISK-ENCRYPTION.txt on the new system):\n\n    %s\n\n' \
         "$c_warn" "$c_off" "${recovery_key:-(none created)}"
     echo "    Write it down or put it in a password manager. It's the only way in if the password is lost."
+fi
+if [[ $SECURE_BOOT == yes ]]; then
+    printf '\n%s==> Secure Boot:%s the next start shows a blue screen ONCE. Press a key within 10 seconds, then:\n\n' "$c_warn" "$c_off"
+    printf '      Enroll MOK  >  Continue  >  Yes  >  password  %s12345678%s  >  Reboot\n\n' "$c_ok" "$c_off"
+    echo "    After that you can turn Secure Boot on in the BIOS, or leave it off: both work. On a Surface choose"
+    echo "    \"Microsoft & 3rd party CA\". Missed the screen?  sudo secure-boot enroll   (state: sudo secure-boot status)"
+    [[ $unlock == secureboot ]] && echo "    The disk asks for its password until Secure Boot is on, then the TPM opens it."
 fi
 if has_app streaming; then
     printf '\n%s==> Streaming:%s Sunshine starts with the desktop. Open https://localhost:47990, pick a\n' "$c_ok" "$c_off"
