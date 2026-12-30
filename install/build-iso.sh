@@ -63,6 +63,10 @@ sed -i -e 's/^iso_name=.*/iso_name="arch-desktop"/' \
        -e 's/^iso_application=.*/iso_application="Arch Linux desktop installer"/' "$P/profiledef.sh"
 sed -i 's|^file_permissions=(|file_permissions=(\n  ["/usr/local/bin/install-arch"]="0:0:755"\n  ["/usr/local/bin/boot-installed"]="0:0:755"\n  ["/usr/local/bin/arch-desktop-ssh-pass"]="0:0:755"\n  ["/usr/local/bin/ssh-info"]="0:0:755"|' "$P/profiledef.sh"
 echo kexec-tools >> "$P/packages.x86_64"   # for boot-installed
+# Booted from USB with enough free RAM, archiso copies itself to RAM and unmounts the stick: the offline packages were
+# gone and the installer asked for internet (2026-12-30; never happens from a virtual CD). Keep the stick mounted.
+sed -i 's/archisobasedir=%INSTALL_DIR%/& copytoram=n/' "$P"/efiboot/loader/entries/*.conf "$P"/grub/*.cfg "$P"/syslinux/archiso_sys-linux.cfg
+grep -q copytoram=n "$P/efiboot/loader/entries/01-archiso-linux.conf" || die "couldn't turn off copy-to-RAM (archiso's boot entries changed?)"
 
 # dotfiles + installer (a real git clone: chezmoi init clones it into the new system)
 git clone -q --no-hardlinks "$DOTFILES" "$P/airootfs/root/arch-niri-dotfiles"

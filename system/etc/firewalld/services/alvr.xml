@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>ALVR</short>
+  <description>Stream VR games from this PC to a headset. firewall.sh setup opens it at home when ALVR is installed.</description>
+  <port protocol="tcp" port="9943-9944"/>
+  <port protocol="udp" port="9943-9944"/>
+</service>

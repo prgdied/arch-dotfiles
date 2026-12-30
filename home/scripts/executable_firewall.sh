@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The firewall (firewalld), in short commands. Rules: /etc/firewalld, copied from the dotfiles' system/etc/firewalld.
 #   firewall.sh status      which networks count as home, and what can be reached there
-#   firewall.sh home        trust the network you're on now: SSH, Syncthing, KDE Connect, LocalSend, Sunshine, printers
+#   firewall.sh home        trust the network you're on now: SSH, Syncthing, KDE Connect, LocalSend, Sunshine, Steam, printers
 #   firewall.sh away        stop trusting it: nothing can connect to this PC (what every new network starts as)
 #   firewall.sh ssh everywhere    allow SSH on every network (the installer does this if you chose SSH logins)
 #   firewall.sh ssh home          allow SSH only at home and over Tailscale (safer, above all for a laptop)
@@ -85,6 +85,7 @@ setup() {
         for s in $(sudo firewall-offline-cmd --zone=$z --list-services); do grep -q "service name=\"$s\"" "$src/zones/$z.xml" || own+=("$z --add-service=$s"); done
         for p in $(sudo firewall-offline-cmd --zone=$z --list-ports); do own+=("$z --add-port=$p"); done
     done
+    pacman -Qq alvr-bin alvr 2>/dev/null | grep -q . && [[ " ${own[*]} " != *=alvr* ]] && own+=("home --add-service=alvr")
     sudo install -d -m750 /etc/firewalld /etc/firewalld/{zones,services}
     sudo install -m644 "$src"/zones/*.xml /etc/firewalld/zones/ && sudo install -m644 "$src"/services/*.xml /etc/firewalld/services/ || exit 1
     # strict (the default) can drop Tailscale's own IPv6 packets while an exit node is in use

@@ -42,6 +42,8 @@ It trusts the network you're on for SSH, Syncthing, KDE Connect, LocalSend, Suns
 Until then those don't work. **SSH is the exception:** if you turned on SSH logins in the installer, it is open
 on every network, so you can reach the PC from the first start (and run the command above over SSH). On a laptop,
 limit it afterwards with `~/scripts/firewall.sh ssh home`: home network and Tailscale only.
+Opening shared folders on a NAS or Windows PC works on any network if you type the address (`smb://ADDRESS` in Dolphin);
+for them to show up by themselves, the network has to be marked as home. This PC shares no folders itself.
 Tailscale is always allowed. `firewall.sh away` undoes it, `firewall.sh status` shows what is trusted.
 Not covered: ports published by Docker containers (Docker opens those itself), and programs on your PC
 connecting out. To open something else at home (a game server on port 25565, say):
