@@ -125,7 +125,9 @@ fi
 # Exit code 3 = Umbriel has the fix itself or the patch no longer fits: then the ISO gets the official package.
 FIX="$SRC/../home/scripts/umbriel/touch-fix"
 if [[ -d $FIX ]]; then
-    u=$(sed 's|.*/||' "$WORK/urls" | grep -m1 -E '^umbriel-[0-9]'); fixed="${u%-x86_64*}.1-x86_64.pkg.tar.zst"
+    u=$(sed -n 's|.*/\(umbriel-[0-9][^/]*\)$|\1|p' "$WORK/urls" | sort -u | tail -n1)    # no grep -m1: SIGPIPE + pipefail ended the script
+    [[ -n $u ]] || { echo "FAILED: no umbriel in the resolved packages"; exit 1; }
+    fixed="${u%-x86_64*}.1-x86_64.pkg.tar.zst"
     if [[ -f $REPO/$fixed || $(cat "$REPO/umbriel-touch.unfit" 2>/dev/null) == "$u $(cat "$FIX"/* | sha256sum)" ]]; then
         info "Umbriel touch fix up to date ($(ls "$REPO" | grep -xF "$fixed" || echo "official package"))"
     else
