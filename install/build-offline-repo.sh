@@ -214,6 +214,8 @@ if (( $(wc -l < "$WORK/keep") > 500 )); then   # guard: never prune after a fail
 fi
 
 # ---------------------------------------------------------------- index
+info "Fetching the free guides"
+bash "$SRC/guides/get-guides.sh" "$REPO/guides" || info "some guides are missing, the ISO goes without them"
 info "Indexing repo"
 rm -f "$REPO"/offline.db* "$REPO"/offline.files*
 # -p: a patched local build (Umbriel touch fix, 1.1.0-2.1) wins over the older official package

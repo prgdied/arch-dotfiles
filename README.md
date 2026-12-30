@@ -22,6 +22,8 @@ pywal colors that follow your wallpaper, and a one-shot installer.
    - installs niri, Umbriel or both (default; answers file `DESKTOPS=both|niri|umbriel`)
    - installs the desktop (~5.5 GB) and the optional apps you pick (~11 GB if all): all, none, or
      by number from a list (office, creative, gaming, VMs, Docker, emulators, mic cleanup, Lossless Scaling…)
+   - puts help for use **without internet** on the PC: a *Start here* page and a few free Linux books in `~/Documents/Guides`,
+     short examples for commands (`tldr tar`), and the whole Arch Wiki (launcher, scripts, **Arch Wiki**)
    - optional **disk encryption** (LUKS2 on / and /home): asks for a disk password at every start, or unlocks by
      itself once Secure Boot is on (see below). Shows a recovery key at the end and leaves it in `~/DISK-ENCRYPTION.txt`
    - optional **Secure Boot** support, see [below](#secure-boot-and-disk-encryption)

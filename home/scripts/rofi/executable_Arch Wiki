@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Search the Arch Wiki by page name and open the page in the browser. Works without internet.
+#   "Arch Wiki" [WORDS]     WORDS start the search
+# Needs rofi and the package arch-wiki-docs (a copy of the wiki, updated with the system).
+dir=/usr/share/doc/arch-wiki/html/en
+if [[ ! -d $dir ]]; then
+    notify-send "Arch Wiki" "The offline copy isn't installed: yay -S arch-wiki-docs"; exit 1
+fi
+# "Installation_guide.html" -> "Installation guide". Leaves out the few translations in this folder: "Page (Language)"
+# next to a "Page".
+page=$(cd "$dir" && find . -name '*.html' -printf '%P\n' | sort -f | awk '
+    { sub(/\.html$/, ""); if (/^[0-9a-f]{32}$/) next      # pages with names too long for a file
+      all[$0]; list[++n] = $0 }
+    END { for (i = 1; i <= n; i++) { b = list[i]; if (sub(/_\([^()]*\)$/, "", b) && b in all) continue; gsub(/_/, " ", list[i]); print list[i] } }' |
+    rofi -dmenu -i -p "Arch Wiki" -filter "$*") || exit 0
+file=$dir/${page// /_}.html
+[[ -n $page && -f $file ]] || { notify-send "Arch Wiki" "No page called \"$page\""; exit 1; }
+exec xdg-open "$file"

@@ -32,6 +32,10 @@ neovim
 reflector
 pacman-contrib
 man-db
+man-pages
+# help without internet: short examples (tldr), the Arch Wiki (rofi "Arch Wiki"); books: install/guides
+tealdeer
+arch-wiki-docs
 less
 restic
 fwupd

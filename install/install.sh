@@ -1220,6 +1220,20 @@ if [[ -f "$MNT$hook" ]]; then
 fi
 
 as_user "xdg-user-dirs-update"
+# free books + a start page in ~/Documents/Guides, example pages for the tldr command (install/guides/)
+info "Adding the guides"
+guides=$(as_user 'd=$(xdg-user-dir DOCUMENTS); [ "$d" = "$HOME" ] && d=$HOME/Documents; echo "$d/Guides"' | tail -1)
+from=""; [[ $OFFLINE == yes ]] && from=$OFFLINE_REPO/guides
+GUIDES_OFFLINE=$OFFLINE bash "$SCRIPT_DIR/guides/get-guides.sh" "$MNT$guides" "$from" \
+    || warn "some guides are missing; later: bash ~/.local/share/chezmoi/install/guides/get-guides.sh '$guides'"
+cp "$SCRIPT_DIR/guides/Start here.html" "$MNT$guides/"
+tldr_dir=/home/$USERNAME/.cache/tealdeer/tldr-pages/pages.en
+if [[ -f "$MNT$guides/tldr-pages.en.zip" ]]; then
+    mkdir -p "$MNT$tldr_dir"
+    bsdtar -xf "$MNT$guides/tldr-pages.en.zip" -C "$MNT$tldr_dir" || warn "unpacking the tldr pages failed; later: tldr --update"
+    rm -f "$MNT$guides/tldr-pages.en.zip"
+fi
+in_chroot "chown -R $USERNAME: /home/$USERNAME/.cache '$(dirname "$guides")'"
 as_user "mkdir -p ~/Pictures/Wallpapers && cat > ~/Pictures/Wallpapers/README.txt" <<'EOF'
 Put your wallpapers in this folder (~/Pictures/Wallpapers).
 
