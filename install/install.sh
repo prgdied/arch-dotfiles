@@ -858,9 +858,21 @@ for s in cups.socket cups.path avahi-daemon.service; do [[ -e "$MNT/usr/lib/syst
 if ! grep -q mdns "$MNT/etc/nsswitch.conf"; then
     sed -i -E '/^hosts:/ s/ (resolve|files|dns)/ mdns_minimal [NOTFOUND=return] \1/' "$MNT/etc/nsswitch.conf"
 fi
+# virus definitions for rofi "Check Download": fetched once a day (none on the ISO; before the first time: sudo freshclam)
+[[ -e "$MNT/usr/lib/systemd/system/clamav-freshclam-once.timer" ]] && svc+=(clamav-freshclam-once.timer)
 if has_app remote; then svc+=(tailscaled); fi
 if [[ $SSH == yes ]]; then svc+=(sshd); fi
 in_chroot "systemctl enable ${svc[*]}" 2>&1 | grep -v '^Created symlink' || true
+
+# Power button = sleep. systemd's default is to shut down; niri takes the button over and sleeps, but Umbriel and the
+# login screen don't, so there a tap turned a tablet or laptop off. In a VM the host uses this button to shut it down.
+if ! systemd-detect-virt -q --vm; then
+    install -Dm644 /dev/stdin "$MNT/etc/systemd/logind.conf.d/10-power-key.conf" <<'EOF'
+# A short press on the power button sleeps. To shut down instead: HandlePowerKey=poweroff, then restart.
+[Login]
+HandlePowerKey=suspend
+EOF
+fi
 
 # makepkg's default OPTIONS include `debug`, so every AUR build also made a *-debug package
 # that yay then installed. Turn it off for the installer's builds and for later `yay` runs.

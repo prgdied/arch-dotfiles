@@ -68,6 +68,9 @@ and voice sections**; those are starting points, not finished features.
 | `~/scripts/touch-mode.sh binds` | change what a gesture does, including your own command |
 
 ### Sleep and lock
+**Power button:** a short press sleeps and locks, another press wakes it. Holding it for a long time forces it off (that is the
+tablet's own firmware). Not tried on a real tablet yet. Change it in `/etc/systemd/logind.conf.d/10-power-key.conf`.
+
 Nothing touched: dims after 4:30, locks after 5 minutes, screen off after 7, and **anything with a battery suspends after 12**.
 A wall panel must not do that:
 ```sh
