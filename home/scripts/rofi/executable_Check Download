@@ -9,7 +9,7 @@ Nothing is run or unpacked onto the disk. It looks for:
   - what a script does: downloads that are run directly, hidden (encoded) code, passwords/SSH keys/browser
     data, start at login, sudo, deleting folders, sending data out. Each hit shows its line.
   - the same inside zip / tar / 7z / PKGBUILD / .deb and similar archives (names + scripts in them)
-  - known malware, if ClamAV is installed (sudo pacman -S clamav && sudo freshclam)
+  - known malware, with ClamAV (its list is downloaded the first time, then updated daily)
 "Nothing found" is not a guarantee: a compiled program can only be compared with known malware.
 """
 import os, re, shutil, subprocess, sys, unicodedata
@@ -150,12 +150,22 @@ def main(args):
         except OSError:
             pass
     av = shutil.which("clamscan")
+    compared = False
+    lists = [f for n in ("main", "daily") for f in Path("/var/lib/clamav").glob(n + ".c[lv]d")]
+    if av and not lists and sys.stdin.isatty() and shutil.which("freshclam"):   # new install: the daily update hasn't run yet
+        print(f"\n{YEL}The list of known malware isn't downloaded yet{OFF} (about 170 MB, once; after that it updates itself).")
+        try:
+            if input("Download it now? [Y/n] ").strip().lower() in ("", "y", "yes"):
+                subprocess.run(["sudo", "freshclam", "--quiet"])
+        except (EOFError, KeyboardInterrupt):
+            print()
     if av:
         print(f"\n{DIM}Comparing with known malware (ClamAV)…{OFF}")
         r = subprocess.run([av, "-r", "-i", "--no-summary", "--", *args], capture_output=True, text=True)
         for line in r.stdout.splitlines():
             if line.endswith("FOUND"):
                 hit(2, line.rsplit(":", 1)[0], "known malware", line.rsplit(":", 1)[1])
+        compared = r.returncode in (0, 1)
         if r.returncode == 2:
             print(f"  {YEL}ClamAV couldn't run properly:{OFF} {(r.stderr.strip().splitlines() or ['run sudo freshclam'])[0][:140]}")
     print()
@@ -165,6 +175,8 @@ def main(args):
         print(f"{YEL}{BOLD}Worth a look:{OFF} normal for many installers, but check that the lines above fit what it should do.")
     else:
         print(f"{GRN}{BOLD}Nothing suspicious found{OFF} in {seen} file(s). That isn't a guarantee.")
+        if av and not compared:
+            print(f"{YEL}{BOLD}But it was NOT compared with known malware{OFF} (see above). Fix: sudo freshclam, then check again.")
     if not av:
         print(f"{DIM}Not compared with known malware: ClamAV isn't installed (sudo pacman -S clamav, then sudo freshclam).{OFF}")
     return worst
