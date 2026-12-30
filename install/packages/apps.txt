@@ -104,8 +104,10 @@ lolcat
 nyancat
 genact
 
-## streaming: Game streaming (Sunshine host + Moonlight client; for Artemis / Moonlight)
-# Moonlight-qt: stream another PC to this one (Artemis itself is Android-only)
+## moonlight: Watch another PC's stream on this one (Moonlight)
+# the client only; nothing to set up here, and no Sunshine (that is the streaming group)
 moonlight-qt
+
+## streaming: Stream this PC to other devices (Sunshine; watch with Moonlight / Artemis)
 # checks Wake-on-LAN (the installer asks about Wake-on-LAN and automatic login with this group)
 ethtool

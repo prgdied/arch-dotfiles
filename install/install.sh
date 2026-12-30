@@ -1136,7 +1136,7 @@ fi
 if has_app streaming; then
     printf '\n%s==> Streaming:%s Sunshine starts with the desktop. Open https://localhost:47990, pick a\n' "$c_ok" "$c_off"
     echo "    username + password, then pair Artemis / Moonlight (phone/TV/laptop) with the PIN it shows."
-    echo "    Moonlight is installed here too, to stream another PC to this one."
+    if has_app moonlight; then echo "    Moonlight is installed here too, to stream another PC to this one."; fi
 fi
 if has_app remote; then
     printf '\n%s==> Tailscale%s is installed but off until you sign in:  sudo tailscale up --operator=%s\n' "$c_ok" "$c_off" "$USERNAME"

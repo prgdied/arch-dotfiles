@@ -23,7 +23,7 @@ lsfg-vk
 # lisgd; rofi "Touch Mode" (iio-sensor-proxy for the screen rotation is in apps.txt)
 lisgd
 
-## streaming: Game streaming (Sunshine host + Moonlight client; for Artemis / Moonlight)
+## streaming: Stream this PC to other devices (Sunshine; watch with Moonlight / Artemis)
 # Sunshine; the installer's last screen says how to set its password and pair Artemis / Moonlight
 sunshine-bin
 

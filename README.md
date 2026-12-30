@@ -61,7 +61,8 @@ connecting out. To open something else at home (a game server on port 25565, say
 
 ### Streaming to a PC nobody is at (Sunshine)
 
-With the streaming group picked, the installer asks two more questions. Both are **off** by default:
+To only watch another PC's stream on this one, pick the Moonlight group instead: no Sunshine, no extra questions.
+With the streaming group (Sunshine) picked, the installer asks two more questions. Both are **off** by default:
 
 - **Wake-on-LAN**: turn the PC on from another device (Moonlight: *Wake PC*). Needs a network cable
   and usually a BIOS setting (Wake-on-LAN / Power On By PCI-E on, ErP off). The wake signal only

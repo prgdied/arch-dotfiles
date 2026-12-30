@@ -319,11 +319,16 @@ The installer asks about each group (or `APPS=` in the answers file: `all`, `non
 | `pipes.sh` | AUR | Animated pipes terminal screensaver |
 | `tty-clock` | AUR | Digital clock in ncurses |
 
-### Game streaming (Sunshine host + Moonlight client; for Artemis / Moonlight) — `streaming`
+### Watch another PC's stream on this one (Moonlight) — `moonlight`
 
 | Package | Repo | Description |
 |---|---|---|
 | `moonlight-qt` | extra | GameStream client for PCs |
+
+### Stream this PC to other devices (Sunshine; watch with Moonlight / Artemis) — `streaming`
+
+| Package | Repo | Description |
+|---|---|---|
 | `ethtool` | extra | Utility for controlling network drivers and hardware |
 | `sunshine-bin` | AUR | A self-hosted game stream host for Moonlight. |
 

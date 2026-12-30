@@ -2,6 +2,7 @@
 .config/wal/postrun
 .config/wal/templates/colors-rofi-dark.rasi
 scripts/rofi/Stopwatch
+scripts/rofi/X4 Manga
 scripts/Astroterm.sh
 scripts/quickshell/Astroterm.sh
 scripts/RofiClipboard.sh
