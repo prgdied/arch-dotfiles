@@ -121,14 +121,16 @@ How it works: comments at the top of [`secure-boot`](system/usr/local/bin/secure
 
 ### Dual boot (next to Windows or another Linux)
 
-By default the installer erases the whole disk you pick; that's the simplest and safest choice,
-e.g. a second drive. To keep another system on the same drive instead, first make 30+ GiB
-(60+ recommended) of **unallocated** space on it, from that system:
+If the disk you pick isn't empty, the installer lists what is on it and asks: erase everything, keep
+it and install next to it, or stop. A disk of its own is the simplest and safest. To share one, Arch needs
+30+ GiB (60+ recommended) of **unallocated** space on it:
 
-- **Another Linux:** shrink its partition from a live USB with GParted (a mounted ext4 can't
-  shrink). Space inside its LVM volume group or encrypted container doesn't count: it has to be
-  unallocated on the disk. Disks with an old MBR (BIOS-mode) partition table aren't offered the
-  option; the installer is UEFI only.
+- **Another Linux on plain ext4** (the usual Debian, Ubuntu or Mint install): the installer can make the
+  room itself. **Back up first**, shut that system down properly (no hibernation), plug in the charger, and
+  pick how much it gives up. Its files stay, but a power cut while it shrinks can destroy them.
+- **Linux that is encrypted, on LVM or btrfs:** make the room with GParted from a live USB. Space inside its
+  LVM volume group or encrypted container doesn't count: it has to be unallocated on the disk. Disks with an
+  old MBR (BIOS-mode) partition table can only be erased; the installer is UEFI only.
 - **Windows:**
    - **Back up** anything important.
    - Get your **BitLocker recovery key** (account.microsoft.com/devices/recoverykey, or
@@ -138,12 +140,12 @@ e.g. a second drive. To keep another system on the same drive instead, first mak
    - Turn off **Fast Startup** (Control Panel → Power Options → Choose what the power buttons do).
    - Make room: **Disk Management** → right-click C: → **Shrink Volume** (30 GiB minimum,
      60+ recommended). Leave the new space *unallocated*.
-Then boot the ISO and pick that disk. When it has 30+ GiB unallocated, the installer asks
-**1) erase the whole disk** or **2) install into the free space**; pick 2, read the warnings
-(only the ones for what's on that disk), and confirm. (Answers file: `INSTALL_MODE=free`.)
 
-What it does: creates its partitions only inside the free space and never resizes, moves or
-formats an existing partition. Arch gets its own 1 GiB boot partition (XBOOTLDR; Windows' EFI
+Then boot the ISO, pick that disk and **2) Keep all of it**, read the warnings (only the ones for what's on
+that disk), and confirm. (Answers file: `INSTALL_MODE=free`, or `shrink` with `SHRINK_GIB`.)
+
+What it does: creates its partitions only inside the free space and never moves or formats an existing
+partition; the only one it ever resizes is that ext4 one, after you chose it. Arch gets its own 1 GiB boot partition (XBOOTLDR; Windows' EFI
 partition is often only 100 MB) and only adds systemd-boot to the existing EFI partition (mounted
 at `/efi`); the other system's boot files, including the fallback `EFI/Boot/bootx64.efi`, are left
 alone. At every start a menu offers **Arch Linux (hostname)** (default, after 5 s) plus:

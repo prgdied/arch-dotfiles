@@ -128,7 +128,7 @@ if [[ $- == *i* && -z ${ARCH_DESKTOP_MOTD:-} ]]; then
     [ -f /root/arch-niri-dotfiles/install/banner.sh ] && bash /root/arch-niri-dotfiles/install/banner.sh
     printf '  To install, type:  \e[1minstall-arch\e[0m\n\n'
     printf '  It asks a few questions first and changes nothing until you confirm.\n'
-    printf '  \e[1;33mThe disk you pick is erased\e[0m (or, if it has room, only its free space is used).\n'
+    printf '  \e[1;33mThe disk you pick can be erased\e[0m; if another system is on it, you are asked whether to keep it.\n'
     if [[ -f /run/archiso/bootmnt/offline-repo/offline.db ]]; then
         printf '  Everything is on this USB stick: no internet needed.\n\n'
     else

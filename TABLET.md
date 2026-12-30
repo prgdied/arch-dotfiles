@@ -10,8 +10,9 @@ and voice sections**; those are starting points, not finished features.
 ## Before installing
 - **Bring a keyboard.** The installer is a text program with no on-screen keyboard. Type Cover or USB (the Go 2
   has one USB-C port, so a hub helps: USB stick + keyboard).
-- **Back up first**: the default erases the whole disk. To keep Windows, read *Dual boot* in the [README](README.md) and
-  save the BitLocker recovery key.
+- **Back up first.** If a system is on the disk, the installer asks: erase it, or keep it and install next to it. A plain
+  Debian or Ubuntu can be shrunk right there (charger in!). To keep Windows, read *Dual boot* in the
+  [README](README.md) and save the BitLocker recovery key.
 - **Secure Boot off** (it can go back on after installing, see the [README](README.md)): hold Volume Up while pressing Power for the Surface's firmware settings. Boot from USB:
   hold Volume Down while pressing Power.
 - **Offline or online ISO?** Both give the same desktop. The offline one needs no network and is much faster.

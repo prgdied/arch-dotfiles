@@ -18,7 +18,10 @@ launch_note() {
 if [[ -z "$*" ]]; then
     echo "New note (timestamp)"
     cd "$folder" || exit 1
+    # unsorted notes first, then the ones in folders (not the generated Systems / Repos / Topics pages)
     find . -maxdepth 1 -name "*.md" -type f -printf "%f\n" 2>/dev/null | sort -r
+    find . -mindepth 2 -name "*.md" -type f -not -path "*/.*" -not -path "./Computers/Systems/*" \
+        -not -path "./Computers/Repos/*" -not -path "./*/Topics/*" -printf "%P\n" 2>/dev/null | sort
     exit 0
 fi
 

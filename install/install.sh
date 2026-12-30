@@ -127,7 +127,7 @@ for n in "${!disks[@]}"; do
 done
 if [[ -z "${DISK:-}" ]]; then
     def=""; (( ${#disks[@]} == 1 )) && def=1
-    ask_until DISK_N "Install to which disk? Number (EVERYTHING on it will be erased)" "$def" \
+    ask_until DISK_N "Install to which disk? Number (what happens to it comes next)" "$def" \
         '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 1 && REPLY <= ${#disks[@]} ))' "pick a number from the list"
     DISK=${disks[$((DISK_N-1))]}
 fi
@@ -150,35 +150,107 @@ bitlocker=$(lsblk -lnpo NAME,FSTYPE "$DISK" 2>/dev/null | awk 'tolower($2)=="bit
 win_here=no; lsblk -lno FSTYPE "$DISK" 2>/dev/null | grep -q -i -x -E 'ntfs|bitlocker' && win_here=yes
 linux_here=no; lsblk -lno FSTYPE "$DISK" 2>/dev/null | grep -q -x -E 'ext[234]|btrfs|xfs|f2fs|swap|crypto_LUKS|LVM2_member' && linux_here=yes
 mode_preset=${INSTALL_MODE:+yes}   # set in the answers file: no extra confirmation below
+
+# What is on the disk now, in words: "vda1  55G  Debian GNU/Linux 13 (trixie)"
+part_os() {  # part_os DEV FSTYPE -> name of the system on it, or what kind of partition it is
+    local m name=""
+    case ${2,,} in
+        ext[234]|btrfs|xfs)
+            m=$(mktemp -d); local o=ro; [[ $2 == ext[34] ]] && o=ro,noload; [[ $2 == xfs ]] && o=ro,norecovery; [[ $2 == btrfs ]] && o=ro,rescue=nologreplay
+            if mount -o "$o" "$1" "$m" 2>/dev/null; then
+                # btrfs often keeps the system in a subvolume called @ or root
+                name=$(cat "$m"/{,@/,root/}{etc,usr/lib}/os-release 2>/dev/null | sed -n 's/^PRETTY_NAME=//p' | head -1 | tr -d "\"'" || true)
+                umount "$m"
+            fi
+            rmdir "$m"; echo "${name:-Linux files ($2)}" ;;
+        ntfs)        echo "Windows (NTFS)" ;;
+        bitlocker)   echo "Windows (BitLocker)" ;;
+        crypto_luks) echo "encrypted Linux" ;;
+        lvm2_member) echo "Linux (LVM)" ;;
+        swsuspend)   echo "a hibernated Linux" ;;
+        swap)        echo "swap" ;;
+        vfat)        echo "boot files / FAT" ;;
+        *)           echo "${2:-unknown}" ;;
+    esac
+}
+# Room can be made here for one case: a plain ext4 partition (the usual Debian / Ubuntu / Mint install). Its own system
+# can't do that while it runs from it. SHRINK_PART = the one with the most room, shrink_max = GiB it can give.
+SHRINK_PART="" shrink_max=0
+hibernated=no; lsblk -lno FSTYPE "$DISK" 2>/dev/null | grep -q -x swsuspend && hibernated=yes
+if (( free_gib < 30 )) && [[ $hibernated == no && $(blkid -o value -s PTTYPE "$DISK" 2>/dev/null) == gpt ]]; then
+    while read -r p fs; do
+        [[ $fs == ext4 ]] || continue
+        findmnt -rn -S "$p" >/dev/null && continue
+        room=$(dumpe2fs -h "$p" 2>/dev/null | awk -F: '/^Block count/{c=$2} /^Free blocks/{f=$2} /^Block size/{b=$2}
+            END {used=(c-f)*b; keep=used/10; if (keep<5*2^30) keep=5*2^30; printf "%d", (c*b-used-keep)/2^30}')
+        [[ $room =~ ^[0-9]+$ ]] || continue     # it keeps what it uses + 10%, at least 5 GiB free
+        if (( room >= 30 && room > shrink_max )); then SHRINK_PART=$p shrink_max=$room; fi
+    done < <(lsblk -lnpo NAME,FSTYPE "$DISK")
+fi
 if [[ -z ${INSTALL_MODE:-} ]]; then
     INSTALL_MODE=wipe
-    if (( free_gib >= 30 )) && [[ $(lsblk -lno TYPE "$DISK" | grep -c part) -gt 0 ]]; then
-        echo; info "$DISK already has partitions, and ${free_gib} GiB of unallocated space:"
-        lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL "$DISK" | sed 's/^/    /'
-        cat <<EOF
-
-    1) Erase the whole disk and install (simplest; everything on it is deleted)
-    2) Install into the ${free_gib} GiB of free space and keep the existing partitions
-       (next to Windows or another system; you pick which one starts at every boot)
-
-EOF
-        ask_until mode_n "Which one? 1 or 2" "1" '[[ $REPLY == 1 || $REPLY == 2 ]]' "type 1 or 2"
-        [[ $mode_n == 2 ]] && INSTALL_MODE=free
+    if [[ $(lsblk -lno TYPE "$DISK" | grep -c part) -gt 0 && ${ASSUME_YES:-no} != yes ]]; then
+        printf '\n  %sThis disk is not empty.%s On %s now:\n\n' "$c_warn" "$c_off" "$DISK"
+        while read -r p size fs; do
+            printf '    %-16s %8s  %s\n' "${p#/dev/}" "$size" "$(part_os "$p" "$fs")"
+        done < <(lsblk -lnpo NAME,SIZE,FSTYPE,TYPE "$DISK" | awk '$NF=="part" {print $1, $2, (NF>3 ? $3 : "")}')
+        printf '    %-16s %8s  (largest block; 30 GiB needed to install next to the rest)\n\n' "unallocated" "${free_gib}G"
+        choices=1
+        printf '    1) Erase the whole disk: %severything listed above is deleted%s, other systems included\n' "$c_warn" "$c_off"
+        if (( free_gib >= 30 )); then
+            choices=12
+            printf '    2) Keep all of it, and install into the %s GiB of unallocated space\n' "$free_gib"
+        elif [[ -n $SHRINK_PART ]]; then
+            choices=12
+            printf '    2) Keep all of it: shrink %s to make room, and install next to it (you pick how much)\n' "${SHRINK_PART#/dev/}"
+        fi
+        printf '    q) Stop here, change nothing\n\n'
+        if [[ $choices == 1 ]]; then
+            printf '  Want to keep a system that is on it? Then stop here and make 30+ GiB of unallocated space first:\n'
+            if [[ $hibernated == yes ]]; then
+                printf '  - The Linux on it is hibernated: start it and shut it down properly, then come back.\n'
+            fi
+            printf '  - Windows: in Windows, Disk Management -> right-click C: -> Shrink Volume.\n'
+            printf '  - Linux that is encrypted, on LVM or btrfs, or too full: with GParted from a live USB.\n'
+            printf '  - A disk with an old MBR partition table (made for BIOS, not UEFI) can only be erased.\n\n'
+        fi
+        ask_until mode_n "Which one? $([[ $choices == 12 ]] && echo '1, 2' || echo 1) or q" "" \
+            '[[ $REPLY == q || ( $REPLY =~ ^[12]$ && $choices == *$REPLY* ) ]]' "type $([[ $choices == 12 ]] && echo '1, 2' || echo 1) or q"
+        case $mode_n in
+            q) die "stopped, nothing was changed." ;;
+            2) (( free_gib >= 30 )) && INSTALL_MODE=free || INSTALL_MODE=shrink ;;
+        esac
     fi
 fi
 case $INSTALL_MODE in
-    wipe) ;;
-    free) (( free_gib >= 30 )) || die "INSTALL_MODE=free needs 30+ GiB of unallocated space on $DISK (largest free block: ${free_gib} GiB). Shrink a partition first (Windows: Disk Management -> Shrink Volume)." ;;
-    *)    die "INSTALL_MODE must be wipe or free (got: $INSTALL_MODE)" ;;
+    wipe) SHRINK_PART="" ;;
+    free) SHRINK_PART=""
+          (( free_gib >= 30 )) || die "INSTALL_MODE=free needs 30+ GiB of unallocated space on $DISK (largest free block: ${free_gib} GiB). Shrink a partition first (Windows: Disk Management -> Shrink Volume; Linux on ext4: INSTALL_MODE=shrink)." ;;
+    shrink) # = free, after making the room: SHRINK_GIB from the ext4 partition with the most unused space
+          [[ -n $SHRINK_PART ]] || die "INSTALL_MODE=shrink: no ext4 partition on $DISK that can give 30+ GiB (or there is enough unallocated space already: use free)."
+          def_shrink=$(( shrink_max / 2 )); (( def_shrink < 30 )) && def_shrink=30
+          part_gib=$(( $(blockdev --getsize64 "$SHRINK_PART") / 1024**3 ))
+          echo; info "$SHRINK_PART is ${part_gib} GiB and can give up to ${shrink_max} GiB."
+          ask_until SHRINK_GIB "How many GiB for Arch?" "$def_shrink" '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 30 && REPLY <= shrink_max ))' \
+              "enter a number of GiB from 30 to ${shrink_max}"
+          INSTALL_MODE=free free_gib=$SHRINK_GIB ;;
+    *)    die "INSTALL_MODE must be wipe, free or shrink (got: $INSTALL_MODE)" ;;
 esac
 if [[ $INSTALL_MODE == free ]]; then
     printf '\n  %sInstalling next to another system: please read%s\n\n' "${c_warn:-}" "${c_off:-}"
-    cat <<'EOF'
+    if [[ -n $SHRINK_PART ]]; then
+        cat <<EOF
+  - Back up anything important first. $SHRINK_PART is made ${SHRINK_GIB} GiB smaller; its files stay, but
+    ${c_warn}a power cut while it shrinks can destroy them${c_off}. Laptop or tablet: plug in the charger.
+    It is checked for errors before and after. The other partitions are not touched.
+EOF
+    else
+        cat <<'EOF'
   - Back up anything important first. This installer only uses space that is already
     unallocated and never resizes, moves or formats existing partitions, but a mistake or a
     power cut while partitioning can still cost data.
-  - Make the free space from the other system, not here.
 EOF
+    fi
     if [[ $win_here == yes ]]; then
         cat <<EOF
   - Windows: Disk Management -> right-click C: -> Shrink Volume.
@@ -197,10 +269,7 @@ EOF
     fi
     if [[ $linux_here == yes ]]; then
         cat <<'EOF'
-  - Another Linux: shrink its partition from a live USB with GParted (a mounted ext4 can't
-    shrink); free space inside its LVM or encrypted container doesn't count, it must be
-    unallocated on the disk.
-  - Its boot loader (GRUB, systemd-boot, ...) stays as it is and gets an entry in the new menu.
+  - The other Linux: its boot loader (GRUB, systemd-boot, ...) stays as it is and gets an entry in the new menu.
 EOF
     fi
     cat <<'EOF'
@@ -447,6 +516,7 @@ if [[ $HOME_SIZE == rest ]]; then home_txt="${left} GiB (all that is left)"
 else free_txt="  (${left} - ${HOME_SIZE} = $(( left - HOME_SIZE )) GiB left unallocated)"; fi
 if [[ $INSTALL_MODE == free ]]; then
     disk_txt="$DISK (${disk_gib} GiB): existing partitions KEPT, using ${free_gib} GiB of free space"
+    [[ -n $SHRINK_PART ]] && disk_txt="$DISK (${disk_gib} GiB): existing systems KEPT, $SHRINK_PART shrinks by ${SHRINK_GIB} GiB"
     [[ $boot_kind == xbootldr ]] && boot_txt="boot 1 GiB (+ existing EFI $existing_esp)" || boot_txt="EFI 1 GiB"
 else
     disk_txt="$DISK (${disk_gib} GiB) -- WILL BE ERASED"; boot_txt="EFI 1 GiB"
@@ -534,6 +604,27 @@ swapoff -a || true
 home_end=0; [[ $HOME_SIZE != rest ]] && home_end="+${HOME_SIZE}G"
 BOOT_MNT=/boot   # where the EFI partition is mounted (/efi next to an XBOOTLDR /boot)
 if [[ $INSTALL_MODE == free ]]; then
+    if [[ -n $SHRINK_PART ]]; then
+        info "Making room: $SHRINK_PART gets ${SHRINK_GIB} GiB smaller. Don't turn the PC off."
+        findmnt -rn -S "$SHRINK_PART" >/dev/null && die "$SHRINK_PART is mounted; unmount it first."
+        ss=$(blockdev --getss "$DISK"); num=$(cat "/sys/class/block/${SHRINK_PART##*/}/partition")
+        start=$(sgdisk -i "$num" "$DISK" | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
+        mib=$(( 1024**2 / ss ))
+        # new end on a whole MiB, so the new partitions start aligned
+        end=$(( (start + ($(blockdev --getsize64 "$SHRINK_PART") - SHRINK_GIB * 1024**3) / ss) / mib * mib ))
+        [[ $start =~ ^[0-9]+$ ]] && (( end > start )) || die "can't read the partition table of $DISK (nothing was changed)."
+        rc=0; e2fsck -f -p "$SHRINK_PART" || rc=$?
+        (( rc <= 1 )) || die "$SHRINK_PART has errors that need a look first: start that system, or run 'e2fsck -f $SHRINK_PART' here. Its size was not changed."
+        # filesystem first (a bit smaller than needed), then the partition, then let it fill the partition exactly
+        resize2fs -p "$SHRINK_PART" "$(( (end - start) * ss / 1024 - 65536 ))K" || die "$SHRINK_PART could not be shrunk. The partitions were not changed."
+        sfdisk -q --no-reread --no-tell-kernel -N "$num" "$DISK" <<<"$start, $(( end - start ))" || die "changing the partition table failed; $SHRINK_PART still has its old size there and works."
+        partprobe "$DISK"; udevadm settle
+        [[ $(blockdev --getsize64 "$SHRINK_PART") == $(( (end - start) * ss )) ]] || die "the new size of $SHRINK_PART was not picked up. Restart the PC and run the installer again."
+        resize2fs "$SHRINK_PART"
+        e2fsck -f -n "$SHRINK_PART" >/dev/null || die "$SHRINK_PART reports errors after shrinking. Stopped before adding anything."
+        free_s=$(sgdisk -F "$DISK" 2>/dev/null | tail -1) free_e=$(sgdisk -E "$DISK" 2>/dev/null | tail -1)
+        (( (free_e - free_s + 1) * ss >= SHRINK_GIB * 1024**3 )) || die "not enough free space after shrinking."
+    fi
     # Only new partitions, placed one after another inside the largest free block found above
     # (explicit sectors: sgdisk's default "largest block" could jump to another gap).
     for p in $(lsblk -lnpo NAME,TYPE "$DISK" | awk '$2=="part"{print $1}'); do
@@ -1261,6 +1352,7 @@ if [[ $AUTOLOGIN == yes ]]; then
 fi
 dual_txt=""
 [[ $DESKTOPS == both ]] && dual_txt=$'\n  Pick niri or Umbriel at the bottom left of the login screen (it remembers the last one).'
+[[ -n $SHRINK_PART ]] && dual_txt+=$'\n  '"$SHRINK_PART is ${SHRINK_GIB} GiB smaller now, its files are all there."
 [[ $INSTALL_MODE == free ]] && dual_txt+=$'\n  Your other partitions were left as they were. At every start a menu lets you pick\n  Arch or the other system (Arch after 5 s). If the other system is missing\n  there, choose it in the PC\'s boot menu (often F12/F11/Esc at power-on).'
 virt=$(systemd-detect-virt 2>/dev/null || true)
 if [[ -n "$virt" && "$virt" != none ]]; then

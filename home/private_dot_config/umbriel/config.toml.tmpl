@@ -6,6 +6,7 @@
 [include.optional]
 files = [
   "~/.cache/wal/umbriel-colors.toml",         # pywal colors
+  "~/.local/state/umbriel/window-widths.toml", # the width you last gave each app (window-widths.py)
 ]
 
 [general]
@@ -19,6 +20,7 @@ autostart = [
 {{- end }}
   "exec ~/scripts/quickshell/lock.sh --if-autologin",
   "exec ~/scripts/window-placement.py",
+  "exec ~/scripts/umbriel/window-widths.py",
   "exec ~/scripts/touch-mode.sh startup",
   "wl-paste --type text --watch cliphist store",
   "wl-paste --type image --watch cliphist store",
@@ -72,6 +74,7 @@ gap = 0                  # the 1 px borders are the gap (niri: gaps 1 with a 1 p
 extent_presets = [0.5, 1.0]
 
 [layout.scrolling]
+default_extent_fraction = 1.0   # new windows open full width; without this each app picks its own (often skinny)
 center_focused = "never"
 center_underfull_strip = false
 
