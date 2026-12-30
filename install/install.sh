@@ -227,6 +227,7 @@ cat <<EOF
                     + settings           downloads, games, ...
 
   root : a full install uses ~12 GiB; the default leaves room for more programs.
+  swap : a file inside root (added to its size), for when memory runs out.
   home : press Enter to give it everything that is left.
   Keeping them separate means you can reinstall Arch later without touching /home.
 
@@ -235,8 +236,20 @@ def_root=64; (( space_gib < 160 )) && def_root=$(( space_gib * 3 / 5 )); (( def_
 ask_until ROOT_SIZE "Size of root (/) in GiB" "$def_root" \
     '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 20 && REPLY + 1 + 8 <= space_gib ))' \
     "enter a number of GiB: at least 20 (24+ recommended for updates), and leave at least 8 GiB for /home"
-left=$(( space_gib - 1 - ROOT_SIZE ))
-info "root = ${ROOT_SIZE} GiB, ${left} GiB left for /home"
+# Swap on disk, as a file in / (so it is encrypted with it). zram (compressed memory) is always there and used first.
+max_swap=$(( space_gib - 1 - ROOT_SIZE - 8 )); (( max_swap > 64 )) && max_swap=64
+ram_gib=$(( ($(awk '/^MemTotal/ {print $2}' /proc/meminfo) + 1048575) / 1048576 ))
+def_swap=4; (( ram_gib <= 16 )) && def_swap=8
+(( def_swap > space_gib / 10 )) && def_swap=$(( space_gib / 10 )); (( def_swap > max_swap )) && def_swap=$max_swap
+if [[ -z ${SWAP_SIZE:-} && ${ASSUME_YES:-no} != yes ]]; then
+    printf '\n  This PC has %s GB of memory. Compressed memory (zram) is always set up; swap on disk is the reserve after that:\n' "$ram_gib"
+    printf '  without it, programs get closed when memory is full. 0 = none. Not for hibernation (that is not set up).\n'
+fi
+ask_until SWAP_SIZE "Size of swap in GiB" "$def_swap" '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY <= max_swap ))' \
+    "enter a number of GiB from 0 (none) to ${max_swap}"
+SWAP_SIZE=$(( 10#$SWAP_SIZE ))
+left=$(( space_gib - 1 - ROOT_SIZE - SWAP_SIZE ))
+info "root = ${ROOT_SIZE} GiB$( (( SWAP_SIZE )) && echo " + ${SWAP_SIZE} GiB swap" || true), ${left} GiB left for /home"
 ask_until HOME_SIZE "Size of /home in GiB (Enter = all ${left} GiB)" "rest" \
     '[[ $REPLY == rest ]] || { [[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 8 && REPLY <= left )); }' \
     "press Enter for all ${left} GiB, or enter a number between 8 and ${left}"
@@ -440,7 +453,7 @@ fi
 cat <<EOF
 
   Disk      : $disk_txt
-              $boot_txt | / ${ROOT_SIZE} GiB | /home ${home_txt}${free_txt}
+              $boot_txt | / ${ROOT_SIZE} GiB$( (( SWAP_SIZE )) && echo " + ${SWAP_SIZE} GiB swap file" || echo ", no swap file") | /home ${home_txt}${free_txt}
   Hostname  : $HOST_NAME
   User      : $USERNAME
   Timezone  : $TIMEZONE   Locale: $LOCALE   Keymap: $KEYMAP
@@ -534,7 +547,7 @@ if [[ $INSTALL_MODE == free ]]; then
     }
     if [[ $boot_kind == xbootldr ]]; then n_boot=$(newpart "$free_s" +1G ea00 arch-boot)
     else n_boot=$(newpart "$free_s" +1G ef00 EFI); fi
-    n_root=$(newpart $(( $(lastsec "$n_boot") + 1 )) +"${ROOT_SIZE}"G 8304 root)
+    n_root=$(newpart $(( $(lastsec "$n_boot") + 1 )) +"$(( ROOT_SIZE + SWAP_SIZE ))"G 8304 root)
     [[ $home_end == 0 ]] && home_end=$free_e
     n_home=$(newpart $(( $(lastsec "$n_root") + 1 )) "$home_end" 8302 home)
     partprobe "$DISK"; udevadm settle
@@ -551,7 +564,7 @@ else
     wipefs -af "$DISK"
     sgdisk -Z "$DISK" >/dev/null
     sgdisk -n1:0:+1G -t1:ef00 -c1:EFI \
-           -n2:0:+"${ROOT_SIZE}"G -t2:8304 -c2:root \
+           -n2:0:+"$(( ROOT_SIZE + SWAP_SIZE ))"G -t2:8304 -c2:root \
            -n3:0:"$home_end" -t3:8302 -c3:home "$DISK" >/dev/null
     partprobe "$DISK"; udevadm settle
     P_EFI=$(part 1) P_ROOT=$(part 2) P_HOME=$(part 3)
@@ -622,6 +635,12 @@ if [[ $ENCRYPT == yes ]]; then
     install -Dm400 "$home_key" "$MNT/etc/cryptsetup-keys.d/home.key"; shred -u "$home_key"
     chmod 700 "$MNT/etc/cryptsetup-keys.d"
     echo "home UUID=$(blkid -s UUID -o value "$P_HOME") none luks,discard" >> "$MNT/etc/crypttab"
+fi
+
+if (( SWAP_SIZE )); then     # lower priority than zram (100), so it is only used when that is full
+    ( umask 077; fallocate -l "${SWAP_SIZE}G" "$MNT/swapfile" ) && chmod 600 "$MNT/swapfile" && mkswap -q "$MNT/swapfile" \
+        && printf '\n# swap file (installer)\n/swapfile none swap defaults,pri=10 0 0\n' >> "$MNT/etc/fstab" \
+        || { rm -f "$MNT/swapfile"; warn "couldn't make the swap file; the system works without it"; }
 fi
 
 # target keeps the normal online pacman.conf, with multilib + parallel downloads

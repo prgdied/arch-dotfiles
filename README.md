@@ -16,7 +16,7 @@ pywal colors that follow your wallpaper, and a one-shot installer.
    bash /root/dotfiles/install/install.sh
    ```
 3. Answer the questions (disk, root size, user, timezone). The installer:
-   - **erases the chosen disk** and creates EFI (1 GiB) + root (default 64 GiB) + a
+   - **erases the chosen disk** and creates EFI (1 GiB) + root (default 64 GiB, plus a swap file: asks the size) + a
      separate **/home** on the rest, or installs into a disk's **free space** next to Windows
      or another Linux (see [Dual boot](#dual-boot-next-to-windows-or-another-linux))
    - installs niri, Umbriel or both (default; answers file `DESKTOPS=both|niri|umbriel`)
@@ -100,7 +100,12 @@ The USB stick itself only starts with **Secure Boot off**. The installed system 
 3. Turn Secure Boot on in the BIOS whenever you like, or never. On a Surface: *Microsoft & 3rd party CA*.
 
 `sudo secure-boot status` says what is on and what is missing; `sudo secure-boot enroll` brings the blue screen back.
-Kernel updates are signed by themselves. Already installed without it: `sudo secure-boot setup`.
+Kernel updates are signed by themselves. Kernel modules from the AUR (DKMS) keep working.
+
+> **Installed with encryption from an ISO made before 2026-12-31?** Its disk unlocks by itself without Secure Boot, so
+> someone with the whole PC can read it. Reinstall, or make it ask for the disk password at every start:
+> `sudo systemd-cryptenroll --wipe-slot=tpm2 PARTITION` (the encrypted root partition, see `lsblk -f`; keep your
+> password and recovery key at hand).
 
 **Encryption without Secure Boot is only safe with a password at every start.** A PC can also unlock the disk by itself
 (TPM), but without Secure Boot it does that for whoever starts it, also from their own USB stick. So:
@@ -166,7 +171,8 @@ Unattended installs: copy `install/answers.example.conf`, fill it in, then run
 - **Wallpapers:** put images in `~/Pictures/Wallpapers/`, then press `Mod+T` to pick one
   (`Mod+Shift+T` for a random one). Colors follow the wallpaper; until then the desktop
   uses Gruvbox Dark.
-- **Lock screen and login screen:** black until you pick a picture with rofi > Scripts > *Lock Screen Image*.
+- **Lock screen and login screen:** black until you pick a picture with rofi > Scripts > *Lock Screen Image*. The same
+  script changes the message after a wrong password.
 - **Monitors:** niri detects them automatically. To pin modes or scaling, add `output`
   blocks to `~/.config/niri/config.kdl` (`niri msg outputs` lists names and modes).
   Umbriel: `[output.NAME]` blocks in `~/.config/umbriel/config.toml` (`umbriel outputs`).

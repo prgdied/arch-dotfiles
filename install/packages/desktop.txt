@@ -84,6 +84,8 @@ mpv
 vlc
 feh
 kdeconnect
+# browsing the phone's files in Dolphin through KDE Connect ("failed to start sshfs" without it)
+sshfs
 firefox
 # look
 papirus-icon-theme

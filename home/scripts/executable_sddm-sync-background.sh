@@ -1,5 +1,6 @@
 #!/bin/sh
-# Copy the lock screen's picture into the niri-lock SDDM theme (or remove it when the lock screen is black).
+# Copy the lock screen's picture into the niri-lock SDDM theme (or remove it when the lock screen is black), and the
+# wrong-password message into its theme.conf.user.
 # The login screen runs as the sddm user and can't read your home folder, so it needs its own copy.
 # rofi "Lock Screen Image" runs this; by hand only after changing the wallpaper the lock screen follows.
 set -eu
@@ -24,6 +25,10 @@ if not s:
 print(read(".cache/wal/wal"))
 PY
 )
+# quoted for Qt's ini reader; no message = the theme's own
+msg=$(sed 's/[\\"]/\\&/g' "${XDG_CONFIG_HOME:-$HOME/.config}/lock-screen/message" 2>/dev/null || true)
+if [ -n "$msg" ]; then printf '[General]\nfailText="%s"\n' "$msg" | sudo install -m 644 /dev/stdin "$THEME/theme.conf.user"
+elif [ -e "$THEME/theme.conf.user" ]; then sudo rm -f "$THEME/theme.conf.user"; fi
 if [ "$img" = black ]; then
     sudo rm -f "$THEME/background"
     echo "Login screen background: black"

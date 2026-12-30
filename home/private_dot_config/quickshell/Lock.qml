@@ -24,7 +24,8 @@ Scope {
     property bool   previewing: false
     property string buffer:    ""          // typed password, shared by all screens
     property string state:     ""          // "" | "checking" | "fail" | "fp" (fingerprint matched)
-    property string failText:  "eat a dick"
+    // wrong password: rofi "Lock Screen Image" > Message writes ~/.config/lock-screen/message
+    readonly property string failText: (_msg.loaded && _msg.text().trim()) || "denied"
     property string fpMessage: ""
     property bool   fpAvailable: false
     property int    lockoutLeft: 0         // seconds until pam_faillock accepts the password again (0 = not locked out)
@@ -45,7 +46,7 @@ Scope {
     // lock showed whatever the config said at the lock before. _choose() runs again when the reads land.
     property string wallpaper: ""
     function _pickWallpaper() {
-        _skwd.reload(); _wal.reload(); _set.reload()
+        _skwd.reload(); _wal.reload(); _set.reload(); _msg.reload()
         _choose()
     }
     function _choose() {
@@ -134,6 +135,15 @@ Scope {
         onFileChanged: reload()
         onLoaded: root._choose()
         path: Quickshell.env("HOME") + "/.cache/wal/wal"
+        printErrors: false
+    }
+
+    FileView {
+        id: _msg
+        blockLoading: true
+        watchChanges: true
+        onFileChanged: reload()
+        path: Quickshell.env("HOME") + "/.config/lock-screen/message"
         printErrors: false
     }
 
