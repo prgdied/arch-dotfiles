@@ -792,9 +792,24 @@ else
     in_chroot "bootctl install"
 fi
 [[ -n $fallback_keep ]] && { cp "$fallback_keep" "$fallback"; rm -f "$fallback_keep"; }
-# Boot the new system next time even if the USB stick is still in (firmware usually prefers USB)
-bootnum=$(efibootmgr 2>/dev/null | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)\*\? *Linux Boot Manager.*/\1/p' | head -1)
-[[ -n "$bootnum" ]] && efibootmgr -q --bootnext "$bootnum" 2>/dev/null || true
+# The firmware's own boot entry. bootctl doesn't write it from a chroot any more (systemd 258+), and next to another
+# system nothing else would start this one: the fallback loader belongs to the other system.
+# With Secure Boot support, secure-boot makes its own entry instead ("Arch Linux (shim)").
+efi_uuid=$(blkid -s PARTUUID -o value "$P_EFI")
+our_entry() { efibootmgr 2>/dev/null | grep -i "Linux Boot Manager.*$efi_uuid" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' | head -1 || true; }
+boot_entry() {
+    if [[ -z $(our_entry) ]]; then
+        efibootmgr -q --create --disk "$DISK" --part "$(cat "/sys/class/block/${P_EFI##*/}/partition")" \
+            --label "Linux Boot Manager" --loader '\EFI\systemd\systemd-bootx64.efi' || true
+    fi
+    bootnum=$(our_entry)
+    if [[ -n $bootnum ]]; then
+        efibootmgr -q --bootnext "$bootnum" 2>/dev/null || true    # also when the USB stick is still in
+    elif [[ $INSTALL_MODE == free ]]; then
+        warn "The firmware didn't take a boot entry. If the PC starts the other system, add one in its BIOS setup: EFI/systemd/systemd-bootx64.efi"
+    fi
+}
+[[ $SECURE_BOOT == yes ]] || boot_entry
 root_uuid=$(blkid -s UUID -o value "$DEV_ROOT")
 root_args="root=UUID=$root_uuid"
 if [[ $ENCRYPT == yes ]]; then
@@ -1159,6 +1174,7 @@ if [[ $SECURE_BOOT == yes ]]; then
         warn "Secure Boot could NOT be prepared: leave it off in the BIOS. The system itself is fine."
         warn "Try again on the new system: sudo secure-boot setup"
         SECURE_BOOT=no; [[ $unlock == secureboot ]] && unlock=password
+        boot_entry
     fi
 fi
 

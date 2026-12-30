@@ -68,6 +68,17 @@
 <p>Before you paste a command from a website: look it up with <code>tldr</code>. <code>sudo</code> runs it with full rights, and
 <code>rm</code> deletes for good, without a trash can.</p>
 
+<h2>On a Debian or Ubuntu server</h2>
+<table>
+<tr><td><code>ssh name@server</code></td><td>Log in to it from here; <code>exit</code> leaves</td></tr>
+<tr><td><code>sudo apt update &amp;&amp; sudo apt upgrade</code></td><td>Update everything</td></tr>
+<tr><td><code>apt search word</code></td><td>Find a program; <code>sudo apt install name</code> and <code>sudo apt remove name</code></td></tr>
+<tr><td><code>systemctl status name</code></td><td>Is a service running? <code>sudo systemctl restart name</code> restarts it</td></tr>
+<tr><td><code>journalctl -u name -e</code></td><td>What a service wrote, newest at the end</td></tr>
+</table>
+<p>Everything under <i>Help in the terminal</i> works there too (<code>sudo apt install tealdeer</code> for <code>tldr</code>). More: the
+<a href="Debian%20Reference.pdf">Debian Reference</a>.</p>
+
 <h2>Books in this folder</h2>
 <table>
 <tr><td><a href="The%20Linux%20Command%20Line.pdf">The Linux Command Line</a></td><td>From the first command to writing scripts. Start with this one.
@@ -76,6 +87,8 @@
   <br><small>Bobby Iliev and contributors, MIT license, github.com/bobbyiliev/101-linux-commands</small></td></tr>
 <tr><td><a href="Adventures%20with%20the%20Linux%20Command%20Line.pdf">Adventures with the Linux Command Line</a></td><td>The sequel: terminal tricks, more scripting.
   <br><small>William Shotts, CC BY-NC-ND 3.0, linuxcommand.org</small></td></tr>
+<tr><td><a href="Debian%20Reference.pdf">Debian Reference</a></td><td>Running a Debian system or server: packages, network, services, backups.
+  <br><small>Osamu Aoki, GPL 2 or later, debian.org/doc</small></td></tr>
 <tr><td><a href="Pro%20Git.pdf">Pro Git</a></td><td>Keeping versions of files and code.
   <br><small>Scott Chacon and Ben Straub, CC BY-NC-SA 3.0, git-scm.com/book</small></td></tr>
 <tr><td><a href="Think%20Python.pdf">Think Python, 2nd edition</a></td><td>Learning to program. Python is already installed: <code>python</code>
