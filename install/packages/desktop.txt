@@ -69,6 +69,8 @@ grim
 slurp
 wf-recorder
 imagemagick
+# lets imagemagick (and rofi "Gowall") open iPhone HEIC pictures
+libheif
 # build dependency for AUR Rust packages that need OpenSSL 3 (see install.sh)
 openssl-3
 zenity
