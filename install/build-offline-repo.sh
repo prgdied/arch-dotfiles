@@ -120,6 +120,28 @@ print(" ".join(seen))')
     '
 fi
 
+# ---------------------------------------------------------------- Umbriel with the touch fix
+# Temporary (home/scripts/umbriel/touch-fix): Arch's current Umbriel + our patch, rebuilt only for a new version.
+# Exit code 3 = Umbriel has the fix itself or the patch no longer fits: then the ISO gets the official package.
+FIX="$SRC/../home/scripts/umbriel/touch-fix"
+if [[ -d $FIX ]]; then
+    u=$(sed 's|.*/||' "$WORK/urls" | grep -m1 -E '^umbriel-[0-9]'); fixed="${u%-x86_64*}.1-x86_64.pkg.tar.zst"
+    if [[ -f $REPO/$fixed || $(cat "$REPO/umbriel-touch.unfit" 2>/dev/null) == "$u $(cat "$FIX"/* | sha256sum)" ]]; then
+        info "Umbriel touch fix up to date ($(ls "$REPO" | grep -xF "$fixed" || echo "official package"))"
+    else
+        info "Building $fixed"
+        find "$REPO" -maxdepth 1 -name 'umbriel-[0-9]*-*.1-x86_64.pkg.tar.zst' -delete      # ours, for older versions
+        rc=0; docker run --rm -v "$REPO":/repo -v "$(realpath "$FIX")":/fix:ro -e HOST_ID="$(id -u):$(id -g)" archlinux:latest bash -c '
+            pacman -Syu --noconfirm --needed base-devel git python >/dev/null || exit 1
+            useradd -m b; echo "b ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/b
+            install -d -o b /out; cp -r /fix /tmp/fix
+            su b -c "bash /tmp/fix/*umbriel-touch.sh build /out" || exit $?
+            chown "$HOST_ID" /out/*.zst; cp -p /out/*.zst /repo/' || rc=$?
+        if (( rc == 3 )); then echo "$u $(cat "$FIX"/* | sha256sum)" > "$REPO/umbriel-touch.unfit"
+        elif (( rc )); then echo "FAILED: Umbriel touch fix (exit $rc)"; exit 1; fi
+    fi
+fi
+
 # runtime dependencies of the AUR packages must be in the repo too
 info "Resolving runtime dependencies of AUR packages"
 for f in "$REPO"/*.pkg.tar.zst; do
@@ -192,6 +214,6 @@ fi
 # ---------------------------------------------------------------- index
 info "Indexing repo"
 rm -f "$REPO"/offline.db* "$REPO"/offline.files*
-# -p: a patched local build (e.g. tools/umbriel-touch, 1.1.0-2.1) wins over the older official package
+# -p: a patched local build (Umbriel touch fix, 1.1.0-2.1) wins over the older official package
 repo-add -q -n -p -R "$REPO/offline.db.tar.zst" "$REPO"/*.pkg.tar.zst
 info "Done: $(ls "$REPO"/*.pkg.tar.zst | wc -l) packages, $(du -sh "$REPO" | cut -f1) in $REPO"

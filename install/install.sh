@@ -894,6 +894,13 @@ if (( ${#aur[@]} )); then
         info "Retrying with one build job: ${retry[*]}"
         as_user "env $(jobs_env 1) $ssl_env yay -S --needed --noconfirm --answerdiff None --answerclean None --removemake ${retry[*]}" || true
     fi
+    # Umbriel's overview can't be scrolled by finger yet: rebuild it with our fix (the offline ISO has it ready-made)
+    if [[ $DESKTOPS != niri ]] && has_app touch; then
+        cp -r "$SCRIPT_DIR/../home/scripts/umbriel/touch-fix" "$MNT/var/tmp/touch-fix"
+        as_user "env $(jobs_env $jobs) bash /var/tmp/touch-fix/executable_umbriel-touch.sh install" \
+            || warn "Umbriel stays the official version (no scrolling by finger in its overview)."
+        rm -rf "$MNT/var/tmp/touch-fix"
+    fi
     [[ -n $swapf ]] && { swapoff "$swapf"; rm -f "$swapf"; }
     rm -f "$MNT/etc/sudoers.d/99-installer"
     for p in "${rest[@]}"; do in_chroot "pacman -Q $p" >/dev/null 2>&1 || aur_failed+=("$p"); done

@@ -35,3 +35,7 @@ if [[ -n $url && $url != /* && $url != file://* ]]; then
         fi
     fi
 fi
+
+# Umbriel's touch fix (temporary): asks only when an update has replaced the fixed version
+f=~/scripts/umbriel/touch-fix/umbriel-touch.sh
+if [[ -x $f ]] && command -v pacman >/dev/null; then "$f" offer; fi

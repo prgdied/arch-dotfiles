@@ -1,0 +1,481 @@
+diff --git a/src/input/cursor_touch.cpp b/src/input/cursor_touch.cpp
+index a9fdb3c6..192ee2d1 100644
+--- a/src/input/cursor_touch.cpp
++++ b/src/input/cursor_touch.cpp
+@@ -78,13 +78,10 @@ namespace umbriel {
+     LayerSurface* layer = nullptr;
+     View* view = m_server->viewAt(lx, ly, &surface, &sx, &sy, &layer);
+ 
+-    // A tap in overview activates like a left click; panels keep their touch.
++    // Overview takes the finger: a tap activates on release, a drag pans. Panels keep their touch.
+     if (Overview* overview = m_server->overview();
+         overview != nullptr && overview->active() && !m_server->sessionLocked() && !overviewPassthroughLayer(layer)) {
+-      if (overview->interactive()) {
+-        overview->handleButton(BTN_LEFT, true, lx, ly, event->time_msec);
+-        overview->handleButton(BTN_LEFT, false, lx, ly, event->time_msec);
+-      }
++      overview->handleTouchDown(event->touch_id, lx, ly, event->time_msec);
+       return;
+     }
+ 
+@@ -123,6 +120,10 @@ namespace umbriel {
+   void Cursor::handleTouchUp(void* data) {
+     auto* event = static_cast<wlr_touch_up_event*>(data);
+     m_server->notifyIdleActivity();
++    if (Overview* overview = m_server->overview();
++        overview != nullptr && overview->handleTouchUp(event->touch_id, event->time_msec)) {
++      return;
++    }
+     wlr_seat_touch_notify_up(m_server->seat()->wlr(), event->time_msec, event->touch_id);
+   }
+ 
+@@ -130,6 +131,14 @@ namespace umbriel {
+     auto* event = static_cast<wlr_touch_motion_event*>(data);
+     m_server->notifyInputActivity();
+ 
++    double lx = 0;
++    double ly = 0;
++    wlr_cursor_absolute_to_layout_coords(m_cursor, &event->touch->base, event->x, event->y, &lx, &ly);
++    if (Overview* overview = m_server->overview();
++        overview != nullptr && overview->handleTouchMotion(event->touch_id, lx, ly, event->time_msec)) {
++      return;
++    }
++
+     wlr_seat* seat = m_server->seat()->wlr();
+     wlr_touch_point* point = wlr_seat_touch_get_point(seat, event->touch_id);
+     if (point == nullptr) {
+@@ -141,10 +150,6 @@ namespace umbriel {
+       return;
+     }
+ 
+-    double lx = 0;
+-    double ly = 0;
+-    wlr_cursor_absolute_to_layout_coords(m_cursor, &event->touch->base, event->x, event->y, &lx, &ly);
+-
+     double sx = 0;
+     double sy = 0;
+     if (!surfaceLocalCoordinates(m_server->scene(), point->surface, surfaceScale(point->surface), lx, ly, &sx, &sy)) {
+@@ -160,6 +165,10 @@ namespace umbriel {
+   void Cursor::handleTouchCancel(void* data) {
+     auto* event = static_cast<wlr_touch_cancel_event*>(data);
+     m_server->notifyIdleActivity();
++    if (Overview* overview = m_server->overview();
++        overview != nullptr && overview->handleTouchCancel(event->touch_id)) {
++      return;
++    }
+ 
+     wlr_seat* seat = m_server->seat()->wlr();
+     wlr_touch_point* point = wlr_seat_touch_get_point(seat, event->touch_id);
+diff --git a/src/overview/navigation.h b/src/overview/navigation.h
+index d7ae1504..740159a9 100644
+--- a/src/overview/navigation.h
++++ b/src/overview/navigation.h
+@@ -11,7 +11,8 @@ namespace umbriel {
+   // Which touchpad stream drives an overview gesture. libinput reports two-finger scrolling as unaccelerated scroll
+   // units and three-finger swipes as pointer-accelerated motion, so the same physical travel arrives as different
+   // numbers and each stream carries its own distances.
+-  enum class NavigationSource : uint8_t { Scroll, Swipe };
++  // A touchscreen finger reports layout pixels and keeps the content under it, so it has no travel distance of its own.
++  enum class NavigationSource : uint8_t { Scroll, Swipe, Touch };
+ 
+   // Content-direction touchpad deltas, shared by finger axes and swipe events.
+   // Keep axis selection separate from scene state so diagonal input and release
+diff --git a/src/overview/overview.cpp b/src/overview/overview.cpp
+index 38a42c6f..ad88289e 100644
+--- a/src/overview/overview.cpp
++++ b/src/overview/overview.cpp
+@@ -60,6 +60,8 @@ namespace umbriel {
+     constexpr double kDesktopChromeFade = 0.1;
+     // Pointer travel that promotes a press on a card into a relocate drag.
+     constexpr double kDragThreshold = 10.0;
++    // A fingertip rolls further than a mouse slips during a click. The same travel locks the navigation axis.
++    constexpr double kTouchDragThreshold = GesturePhysics::kAxisLock;
+     // How much of the focused border color mixes into the unfocused one for a landing target that is not the live one.
+     constexpr float kLandingTargetBlend = 0.4F;
+     // Inset of a shortcut badge, close button, or title pill from the card edge it hugs.
+@@ -3760,7 +3762,7 @@ namespace umbriel {
+     // A held card drag may still scroll: the touchpad finger stream must not be swallowed by the hold.
+     // Pointer-button drags have their own path in handleMotion.
+     const bool dragScroll = m_dragCard != nullptr && source == NavigationSource::Scroll;
+-    if (!interactive() || (dragging() && !dragScroll) || pointer == nullptr) {
++    if (!interactive() || (dragging() && !dragScroll) || (pointer == nullptr && source != NavigationSource::Touch)) {
+       return;
+     }
+     Output* output = m_server->outputFromWlr(wlr_output_layout_output_at(m_server->outputLayout(), lx, ly));
+@@ -3774,8 +3776,10 @@ namespace umbriel {
+       m_navigationWorkspace = output->workspaceGroup()->active();
+     }
+     m_navigationPointer = pointer;
+-    m_navigationDeviceDestroy.notify = onNavigationDeviceDestroyed;
+-    wl_signal_add(&pointer->base.events.destroy, &m_navigationDeviceDestroy);
++    if (pointer != nullptr) {
++      m_navigationDeviceDestroy.notify = onNavigationDeviceDestroyed;
++      wl_signal_add(&pointer->base.events.destroy, &m_navigationDeviceDestroy);
++    }
+     m_navigationSource = source;
+     m_navigation.reset();
+     m_navigationStarted = false;
+@@ -3800,13 +3804,21 @@ namespace umbriel {
+     const double factor =
+         axis == OverviewNavigation::Axis::Horizontal ? overview.scrollFactorHorizontal : overview.scrollFactorVertical;
+     const auto travel = OverviewNavigation::travelFor(m_navigationSource);
++    const bool touch = m_navigationSource == NavigationSource::Touch;
++    PreviewMetrics metrics{};
++    if (touch && !m_navigationStarted && !previewMetrics(*state, *m_server, settledZoom(), metrics)) {
++      return;
++    }
+     if ((axis == OverviewNavigation::Axis::Horizontal) == m_navigationHorizontalWorkspaces) {
+       // The rows follow the fingers in both cases; panning is not a workspace step. While a card drag is live
+       // the release settles without selecting anything (see endNavigation) and the drop re-resolves under the
+       // stationary pointer instead; that is the pan-only contract the held card needs.
+       if (!m_navigationStarted) {
+         m_navigationStart = state->rowScroll.current();
+-        m_navigationScale = OverviewNavigation::travelScale(1.0, settledZoom(), factor, travel.workspace);
++        const double step =
++            (metrics.axis == WorkspaceAxis::Horizontal ? metrics.previewW : metrics.previewH) + metrics.gap;
++        m_navigationScale = touch ? 1.0 / std::max(1.0, static_cast<double>(step))
++                                  : OverviewNavigation::travelScale(1.0, settledZoom(), factor, travel.workspace);
+         m_navigationStarted = true;
+       }
+       const auto last = static_cast<double>(group->workspaceCount() - 1);
+@@ -3832,7 +3844,8 @@ namespace umbriel {
+     if (!m_navigationStarted) {
+       m_navigationStart = scrolling->scroll();
+       m_navigationCentered = scrolling->centeredRest();
+-      m_navigationScale = OverviewNavigation::travelScale(viewport, settledZoom(), factor, travel.viewport);
++      m_navigationScale = touch ? 1.0 / metrics.zoom
++                                : OverviewNavigation::travelScale(viewport, settledZoom(), factor, travel.viewport);
+       m_navigationStarted = true;
+     }
+     const auto maximum = static_cast<double>(scrolling->maxScroll(workspace->scrollViewportExtent()));
+@@ -4049,6 +4062,78 @@ namespace umbriel {
+     }
+   }
+ 
++  void Overview::handleTouchDown(int32_t id, double lx, double ly, uint32_t /*timeMsec*/) {
++    std::erase(m_touchIds, id);
++    m_touchIds.push_back(id);
++    if (m_touchIds.size() > 1 || !interactive()) {
++      return;
++    }
++    m_touchActive = true;
++    m_touchPanning = false;
++    m_touchPressX = m_touchX = lx;
++    m_touchPressY = m_touchY = ly;
++  }
++
++  bool Overview::handleTouchMotion(int32_t id, double lx, double ly, uint32_t timeMsec) {
++    if (std::ranges::find(m_touchIds, id) == m_touchIds.end()) {
++      return false;
++    }
++    if (!m_touchActive || id != m_touchIds.front()) {
++      return true;
++    }
++    if (!m_touchPanning) {
++      if (std::hypot(lx - m_touchPressX, ly - m_touchPressY) < kTouchDragThreshold) {
++        return true;
++      }
++      m_touchPanning = true;
++      beginNavigation(nullptr, NavigationSource::Touch, m_touchPressX, m_touchPressY);
++    }
++    // Another device may have taken the navigation over since.
++    if (m_navigationSource == NavigationSource::Touch) {
++      // Content follows the finger, so navigation runs against its motion.
++      updateNavigation(m_touchX - lx, m_touchY - ly, timeMsec);
++    }
++    m_touchX = lx;
++    m_touchY = ly;
++    return true;
++  }
++
++  bool Overview::handleTouchUp(int32_t id, uint32_t timeMsec) {
++    const auto found = std::ranges::find(m_touchIds, id);
++    if (found == m_touchIds.end()) {
++      return false;
++    }
++    const bool driving = m_touchActive && found == m_touchIds.begin();
++    m_touchIds.erase(found);
++    if (!driving) {
++      return true;
++    }
++    m_touchActive = false;
++    if (m_touchPanning) {
++      endNavigation(false, timeMsec, NavigationSource::Touch);
++    } else if (interactive() && !m_server->sessionLocked()) {
++      handleButton(BTN_LEFT, true, m_touchPressX, m_touchPressY, timeMsec);
++      handleButton(BTN_LEFT, false, m_touchPressX, m_touchPressY, timeMsec);
++    }
++    return true;
++  }
++
++  bool Overview::handleTouchCancel(int32_t id) {
++    const auto found = std::ranges::find(m_touchIds, id);
++    if (found == m_touchIds.end()) {
++      return false;
++    }
++    const bool driving = m_touchActive && found == m_touchIds.begin();
++    m_touchIds.erase(found);
++    if (driving) {
++      m_touchActive = false;
++      if (m_touchPanning) {
++        endNavigation(true, 0, NavigationSource::Touch);
++      }
++    }
++    return true;
++  }
++
+   void Overview::refreshShortcutMatches() {
+     for (const auto& state : m_outputs) {
+       for (const auto& card : state->cards) {
+diff --git a/src/overview/overview.h b/src/overview/overview.h
+index eeee0cc0..64a0017e 100644
+--- a/src/overview/overview.h
++++ b/src/overview/overview.h
+@@ -131,6 +131,13 @@ namespace umbriel {
+     void cancelNavigation();
+     void handleTouchpadAxis(wlr_pointer* pointer, bool vertical, double delta, uint32_t timeMsec, double lx, double ly);
+     void handleTouchpadFrame();
++    // Touchscreen input. The first finger down owns the overview until it lifts: a tap activates like a left click on
++    // release, travel past the drag threshold pans under the finger instead. Motion, up, and cancel return whether
++    // the finger is one the overview took, which stays true if the overview closed in the meantime.
++    void handleTouchDown(int32_t id, double lx, double ly, uint32_t timeMsec);
++    bool handleTouchMotion(int32_t id, double lx, double ly, uint32_t timeMsec);
++    bool handleTouchUp(int32_t id, uint32_t timeMsec);
++    bool handleTouchCancel(int32_t id);
+     bool handleFallbackKey(uint32_t keysym);
+     // Clear pending badge input for directional focus while interactive. Configured
+     // actions retain their regular handlers throughout the closing animation.
+@@ -182,6 +189,13 @@ namespace umbriel {
+     double m_navigationStart = 0;
+     double m_navigationScale = 1;
+     bool m_navigationCentered = false;
++    std::vector<int32_t> m_touchIds; // Every finger that landed on the overview; the front one drives it.
++    bool m_touchActive = false;      // The front finger is still down and may tap or pan.
++    bool m_touchPanning = false;
++    double m_touchPressX = 0;
++    double m_touchPressY = 0;
++    double m_touchX = 0;
++    double m_touchY = 0;
+     // Finger-scroll deltas accumulated since the last pointer frame, and whether that axis reported a stop.
+     double m_scrollDx = 0;
+     double m_scrollDy = 0;
+diff --git a/src/server/ipc_commands.cpp b/src/server/ipc_commands.cpp
+index a635cf7a..2b1afbf2 100644
+--- a/src/server/ipc_commands.cpp
++++ b/src/server/ipc_commands.cpp
+@@ -1743,6 +1743,47 @@ namespace umbriel {
+     };
+   }
+ 
++  nlohmann::json IpcCommands::touchForTest(Server& server, IpcArgs args) {
++    std::istringstream input{joinArgs(args)};
++    std::string phase;
++    uint32_t time = 0;
++    int32_t id = 0;
++    double lx = 0, ly = 0;
++    input >> phase >> time >> id;
++    if (phase == "down" || phase == "motion") {
++      input >> lx >> ly;
++    }
++    std::string extra;
++    if (input.fail()
++        || (input >> extra)
++        || !std::isfinite(lx)
++        || !std::isfinite(ly)
++        || (phase != "down" && phase != "motion" && phase != "up" && phase != "cancel")) {
++      return nlohmann::json{{"err", "expected down|motion <ms> <id> <x> <y>, or up|cancel <ms> <id>"}};
++    }
++    // An unattached device maps onto the whole layout.
++    static wlr_touch touch{};
++    wlr_cursor* cursor = server.cursor()->wlr();
++    wlr_box layout{};
++    wlr_output_layout_get_box(server.outputLayout(), nullptr, &layout);
++    const double x = (lx - layout.x) / layout.width;
++    const double y = (ly - layout.y) / layout.height;
++    if (phase == "down") {
++      wlr_touch_down_event event{.touch = &touch, .time_msec = time, .touch_id = id, .x = x, .y = y};
++      wl_signal_emit_mutable(&cursor->events.touch_down, &event);
++    } else if (phase == "motion") {
++      wlr_touch_motion_event event{.touch = &touch, .time_msec = time, .touch_id = id, .x = x, .y = y};
++      wl_signal_emit_mutable(&cursor->events.touch_motion, &event);
++    } else if (phase == "up") {
++      wlr_touch_up_event event{.touch = &touch, .time_msec = time, .touch_id = id};
++      wl_signal_emit_mutable(&cursor->events.touch_up, &event);
++    } else {
++      wlr_touch_cancel_event event{.touch = &touch, .time_msec = time, .touch_id = id};
++      wl_signal_emit_mutable(&cursor->events.touch_cancel, &event);
++    }
++    return nlohmann::json{{"ok", true}};
++  }
++
+   nlohmann::json IpcCommands::animationCaptureFail(Server& server, IpcArgs args) {
+     if (!onOrOff(args)) {
+       return nlohmann::json{{"err", "expected on or off"}};
+@@ -1901,6 +1942,8 @@ namespace umbriel {
+       {"swipe-test", "<begin|update|end> <ms> [fingers|dx dy|cancelled]", "inject touchpad swipe events (harness only)",
+        IpcCommandGroup::Harness, true, &IpcCommands::swipeForTest, nullptr, 2,
+        IpcArgCompletion(IpcArgCompletion::Kind::Choice, kSwipePhaseChoices, "swipe phase")},
++      {"touch-test", "<down|motion|up|cancel> <ms> <id> [x y]", "inject touchscreen events (harness only)",
++       IpcCommandGroup::Harness, true, &IpcCommands::touchForTest, nullptr, 2},
+       {"animation-capture-fail", "<on|off>", "inject animation capture failure (harness only)",
+        IpcCommandGroup::Harness, true, &IpcCommands::animationCaptureFail, nullptr, 2,
+        IpcArgCompletion(IpcArgCompletion::Kind::Choice, kOnOffChoices, "state")},
+diff --git a/src/server/ipc_commands.h b/src/server/ipc_commands.h
+index 9a5c6e3c..34c7ebe2 100644
+--- a/src/server/ipc_commands.h
++++ b/src/server/ipc_commands.h
+@@ -60,6 +60,7 @@ namespace umbriel {
+     static nlohmann::json clockResume(Server& server, IpcArgs args);
+     static nlohmann::json rendererRecover(Server& server, IpcArgs args);
+     static nlohmann::json swipeForTest(Server& server, IpcArgs args);
++    static nlohmann::json touchForTest(Server& server, IpcArgs args);
+     static nlohmann::json animationCaptureFail(Server& server, IpcArgs args);
+     static nlohmann::json blurCompositeSplit(Server& server, IpcArgs args);
+     static nlohmann::json eventPacingHold(Server& server, IpcArgs args);
+diff --git a/tests/harness/checks/overview/touch.sh b/tests/harness/checks/overview/touch.sh
+new file mode 100755
+index 00000000..b696c548
+--- /dev/null
++++ b/tests/harness/checks/overview/touch.sh
+@@ -0,0 +1,141 @@
++#!/usr/bin/env bash
++# Touchscreen in the overview, on both workspace arrangements: a finger that lands or rests does nothing, a tap
++# activates on release, travel along the workspace axis drags the filmstrip and selects on release without closing,
++# travel across it pans the strip under the finger, a cancel restores, and further fingers are ignored.
++set -euo pipefail
++
++readonly EVENTS="$UMBRIEL_RUNTIME_DIR/overview-events.log"
++active_workspace() { "$UMBRIEL" workspaces --json | jq -r '.[] | select(.active) | .index'; }
++is_open() { jq -s -r 'map(select(.event == "overview")) | last | .data.open' "$EVENTS"; }
++fail() { echo "$workspace_axis: $1 (open $(is_open), workspace $(active_workspace), a at $(position))"; exit 1; }
++expect() { # what, open, workspace
++  for _ in $(seq 60); do
++    [[ "$(is_open) $(active_workspace)" == "$2 $3" ]] && return 0
++    sleep 0.05
++  done
++  fail "$1: expected open $2, workspace $3"
++}
++time=1000
++touch() { # phase, id, [along the workspace axis, across it], both relative to the screen's middle
++  local phase=$1 id=$2 along=${3:-0} across=${4:-0}
++  time=$((time + 20))
++  case $phase in
++    up | cancel) "$UMBRIEL" touch-test "$phase" "$time" "$id" > /dev/null ;;
++    *)
++      if [[ $workspace_axis == vertical ]]; then
++        "$UMBRIEL" touch-test "$phase" "$time" "$id" $((640 + across)) $((360 + along)) > /dev/null
++      else
++        "$UMBRIEL" touch-test "$phase" "$time" "$id" $((640 + along)) $((360 + across)) > /dev/null
++      fi
++      ;;
++  esac
++}
++position() { "$UMBRIEL" windows --json | jq -r --arg c "$coordinate" '.[] | select(.title == "touch-a") | .[$c]'; }
++
++count=0
++for title in touch-a touch-b touch-c; do
++  "$UMBRIEL_UNMAP_CLIENT" "$title" 1200 700 > /dev/null 2>&1 &
++  count=$((count + 1))
++  for _ in $(seq 60); do
++    [[ $("$UMBRIEL" windows --json | jq length) == "$count" ]] && break
++    sleep 0.05
++  done
++done
++"$UMBRIEL" subscribe overview > "$EVENTS" &
++for _ in $(seq 60); do
++  [[ -s $EVENTS ]] && break
++  sleep 0.05
++done
++
++for workspace_axis in vertical horizontal; do
++  coordinate=x
++  if [[ $workspace_axis == horizontal ]]; then coordinate=y; fi
++  cat > "$UMBRIEL_CONFIG" <<CONF
++[general]
++xwayland = false
++show_cheatsheet = false
++autostart = []
++[animation]
++enabled = false
++[layout.scrolling]
++default_extent_fraction = 0.5
++[overview]
++background_blur = false
++shortcuts = false
++zoom = 0.5
++[output."HEADLESS-1"]
++workspace_axis = "$workspace_axis"
++CONF
++  "$UMBRIEL" msg config-reload > /dev/null
++  "$UMBRIEL" msg workspace-switch --index 1 > /dev/null
++  "$UMBRIEL" msg column-focus-first > /dev/null
++  "$UMBRIEL" msg overview-open > /dev/null
++  "$UMBRIEL" settle
++  expect "opening" true 1
++
++  # Landing, resting, and a fingertip's roll select nothing.
++  touch down 0 0 0
++  time=$((time + 1500))
++  touch motion 0 6 5
++  sleep 0.2 # real time: nothing may happen, so there is nothing to poll
++  expect "a resting finger" true 1
++
++  # The same finger then drags to the next workspace: nothing is selected before it lifts, and the overview stays.
++  for along in -40 -100 -160 -220; do touch motion 0 "$along" 0; done
++  sleep 0.1 # real time: nothing may happen, so there is nothing to poll
++  expect "a held drag" true 1
++  touch up 0
++  expect "a released drag" true 2
++
++  # A cancel goes back.
++  touch down 0 0 0
++  for along in 60 140 220; do touch motion 0 "$along" 0; done
++  touch cancel 0
++  sleep 0.1 # real time: nothing may happen, so there is nothing to poll
++  expect "a cancelled drag" true 2
++  touch down 0 0 0
++  for along in 60 140 220; do touch motion 0 "$along" 0; done
++  touch up 0
++  expect "a drag back" true 1
++
++  # Across the axis the strip stays under the finger: 100 px of finger at zoom 0.5 is 200 px of layout.
++  "$UMBRIEL" settle
++  before=$(position)
++  touch down 0 0 0
++  touch motion 0 0 -50
++  touch motion 0 0 -100
++  # A second finger neither taps nor steers.
++  touch down 1 0 200
++  touch motion 1 0 300
++  touch up 1
++  "$UMBRIEL" settle
++  moved=$((before - $(position)))
++  ((moved >= 196 && moved <= 204)) || fail "strip moved $moved px for a 100 px drag at zoom 0.5"
++  time=$((time + 500))
++  touch up 0
++  expect "a strip pan" true 1
++
++  # A tap activates when the finger lifts, not when it lands.
++  touch down 0 0 0
++  sleep 0.2 # real time: nothing may happen, so there is nothing to poll
++  expect "a tap's landing" true 1
++  touch up 0
++  expect "a tap" false 1
++done
++
++# Spread: same tap on release, and a drag there activates nothing.
++"$UMBRIEL" msg overview-open spread > /dev/null
++"$UMBRIEL" settle
++touch down 0 0 0
++touch motion 0 100 0
++touch up 0
++sleep 0.2 # real time: nothing may happen, so there is nothing to poll
++expect "a drag in the spread" true 1
++
++# A finger still down when the overview closes stays swallowed.
++touch down 0 0 0
++"$UMBRIEL" msg overview-close > /dev/null
++expect "closing under a finger" false 1
++touch motion 0 50 0
++touch up 0
++expect "lifting after the close" false 1

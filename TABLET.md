@@ -14,9 +14,11 @@ and voice sections**; those are starting points, not finished features.
   save the BitLocker recovery key.
 - **Secure Boot off**: hold Volume Up while pressing Power for the Surface's firmware settings. Boot from USB:
   hold Volume Down while pressing Power.
-- **Offline or online ISO?** Both give the same desktop. The offline one needs no network and is much faster. If you want
-  Umbriel by touch, use the offline one: it has an Umbriel with a fix for scrolling the overview by finger
-  ([issue](https://github.com/noctalia-dev/umbriel/issues/1435)). An Umbriel update replaces that version.
+- **Offline or online ISO?** Both give the same desktop. The offline one needs no network and is much faster.
+- **Umbriel by touch:** a plain Umbriel can't scroll its overview by finger
+  ([issue](https://github.com/noctalia-dev/umbriel/issues/1435)). Installs with the `touch` group get a version with a fix. When an
+  Umbriel update replaces it, rofi > Scripts > *Update* offers to rebuild it (a few minutes), or run
+  `~/scripts/umbriel/touch-fix/umbriel-touch.sh install`. Once Umbriel has a fix itself, it keeps the official version.
 
 ## Installing: choices that matter on a tablet
 1. **App group `touch`** (gestures). It is included in "all"; include it if you pick groups by number.
