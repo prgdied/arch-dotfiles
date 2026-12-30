@@ -171,6 +171,8 @@ Unattended installs: copy `install/answers.example.conf`, fill it in, then run
 - **Wallpapers:** put images in `~/Pictures/Wallpapers/`, then press `Mod+T` to pick one
   (`Mod+Shift+T` for a random one). Colors follow the wallpaper; until then the desktop
   uses Gruvbox Dark.
+- **An update broke something?** Pick the **LTS** kernel in the boot menu (it shows for a few seconds at every start), then
+  update again, or go back a version with the packages kept in `/var/cache/pacman/pkg`.
 - **Lock screen and login screen:** black until you pick a picture with rofi > Scripts > *Lock Screen Image*. The same
   script changes the message after a wrong password.
 - **Monitors:** niri detects them automatically. To pin modes or scaling, add `output`

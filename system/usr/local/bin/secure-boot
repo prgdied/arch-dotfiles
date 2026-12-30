@@ -162,7 +162,7 @@ setup() {
     # the menu now shows the signed files (systemd-boot finds them by itself). The unsigned entries go: with Secure Boot on
     # they can't start. Kept for looking back: $D/entries
     install -d "$D/entries"
-    for f in /boot/loader/entries/"$id".conf /boot/loader/entries/"$id"-{fallback,surface}.conf; do [[ -f $f ]] && mv "$f" "$D/entries/"; done
+    for f in /boot/loader/entries/"$id".conf /boot/loader/entries/"$id"-{fallback,surface,lts}.conf; do [[ -f $f ]] && mv "$f" "$D/entries/"; done
     local def=linux; [[ -f /boot/EFI/Linux/$id-linux-surface.efi ]] && def=linux-surface
     cp "$esp/loader/loader.conf" "$D/loader.conf.before"
     sed -i "s/^default .*/default  $id-$def.efi/; s/^editor .*/editor   no/" "$esp/loader/loader.conf"

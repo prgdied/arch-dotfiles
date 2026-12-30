@@ -112,6 +112,10 @@ firefox --kiosk https://YOUR-HOME-ASSISTANT/your-dashboard
 ```
 Start it at login: Umbriel, a line in the `autostart` list in `config.toml`; niri, `spawn-at-startup` in `config.kdl`.
 - Closing it: ☰ > Close. The bar stays reachable by leaving fullscreen (3 fingers up).
+- An own, unsigned Firefox add-on works in Arch's normal Firefox (no beta or developer edition) when it is installed for the
+  whole system: put it at `/usr/lib/firefox/browser/extensions/ADD-ON-ID.xpi` and add
+  `defaultPref("extensions.autoDisableScopes", 0);` to `/usr/lib/firefox/arch-desktop.cfg`. Tested with Firefox 162;
+  the add-ons page itself still refuses unsigned files.
 - Give the tablet its own Home Assistant user without admin rights: whoever holds the tablet has that login.
 - Home Assistant's top bar and sidebar can be hidden with community add-ons such as *kiosk-mode* (HACS).
 

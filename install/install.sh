@@ -229,7 +229,8 @@ cat <<EOF
   root : a full install uses ~12 GiB; the default leaves room for more programs.
   swap : a file inside root (added to its size), for when memory runs out.
   home : press Enter to give it everything that is left.
-  Keeping them separate means you can reinstall Arch later without touching /home.
+  Separate, so a full /home can't stop the system. This installer can't reinstall around an existing
+  /home: "erase the disk" erases it too. Back it up first.
 
 EOF
 def_root=64; (( space_gib < 160 )) && def_root=$(( space_gib * 3 / 5 )); (( def_root < 24 )) && def_root=24
@@ -735,6 +736,12 @@ ${initrds}initrd  /initramfs-linux$kind.img
 options $root_args rw${kind:- quiet}
 EOF
 done
+# the spare kernel (linux-lts): same options, picked in the menu when the normal one doesn't start
+if [[ -f $MNT/boot/vmlinuz-linux-lts && -f $MNT/boot/initramfs-linux-lts.img ]]; then
+    sed -e "s#^title .*#title   ${entry_title} (LTS, spare kernel)#" -e 's#^linux .*#linux   /vmlinuz-linux-lts#' \
+        -e 's#^initrd  */initramfs-linux\.img$#initrd  /initramfs-linux-lts.img#' \
+        "$MNT/boot/loader/entries/$entry_id.conf" > "$MNT/boot/loader/entries/$entry_id-lts.conf"
+fi
 if [[ $INSTALL_MODE == free ]]; then
     # e.g. EFI/ubuntu/shimx64.efi (GRUB). The entry has to live on the EFI partition next to its file.
     esp_root="$MNT$BOOT_MNT"

@@ -3,7 +3,18 @@ base
 base-devel
 linux
 linux-headers
+# the spare: a second entry in the boot menu for when a kernel update goes wrong (headers: for DKMS drivers like NVIDIA's)
+linux-lts
+linux-lts-headers
 linux-firmware
+# Wi-Fi rules per country; without it 5/6 GHz channels and power are limited to what is allowed everywhere
+wireless-regdb
+# format and repair USB sticks / SD cards (FAT, exFAT); unpack zip and 7z; lsusb
+dosfstools
+exfatprogs
+unzip
+7zip
+usbutils
 efibootmgr
 zram-generator
 networkmanager
