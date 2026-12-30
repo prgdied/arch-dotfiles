@@ -25,48 +25,71 @@ sys.exit(0 if l.get("height", 0) > l.get("width", 0) else 1)'; then
     portrait=(-config "$pconf")
 fi
 
-# Apps open on the monitor rofi was used on, also when the mouse has moved on or the app is slow:
-# this file names the monitor, window-placement.py puts the first new window there. ROFI_LAUNCH marks
-# everything started from this rofi. An app that was already running opens the window itself, without that
-# mark: for those, the .cmd file lists the programs rofi started (they pass the request on and end).
+# Apps open on the workspace rofi was used on, also when you have moved on or the app is slow: this file names
+# the monitor and workspace, window-placement.py puts the launch's windows there. How it knows them (.cmd file,
+# written by the watcher below): the processes rofi started. ROFI_LAUNCH marks everything started from this rofi,
+# but Electron apps (Discord, Element) wipe their environment, so the process numbers count too. An app that was
+# already running opens the window itself; for those the file has the names of the programs rofi started.
 export ROFI_LAUNCH=$$-$(date +%s%N)
 ROFI_LAUNCH_FILE=${XDG_RUNTIME_DIR:-/tmp}/rofi-launch
 rm -f "$ROFI_LAUNCH_FILE" "$ROFI_LAUNCH_FILE.cmd"
 
 rofi -show drun "${portrait[@]}" "$@" &
 pid=$!
-for _ in $(seq 1 30); do has_layer && break; sleep 0.05; done
-out=$(niri msg --json layers 2>/dev/null | python3 -I -c '
-import json, sys
-print(next((l["output"] for l in json.load(sys.stdin) if l["namespace"] == "rofi"), ""))' 2>/dev/null)
-[[ -n $out ]] && printf '%s\n%s\n' "$ROFI_LAUNCH" "$out" > "$ROFI_LAUNCH_FILE.new" && mv "$ROFI_LAUNCH_FILE.new" "$ROFI_LAUNCH_FILE"
-if [[ $(qs ipc call osk isShown 2>/dev/null) == true ]]; then qs ipc call osk raise >/dev/null 2>&1
-elif [[ ${ROFI_OSK:-} == open ]] && kill -0 "$pid" 2>/dev/null; then qs ipc call osk open >/dev/null 2>&1; fi
-wait "$pid"; st=$?
-[[ -e $ROFI_LAUNCH_FILE ]] || exit "$st"
-touch "$ROFI_LAUNCH_FILE"      # the time counts from the moment rofi closed
-python3 -I - "$ROFI_LAUNCH" "$ROFI_LAUNCH_FILE.cmd" $$ <<'PY'
-import os, sys, time
-mark, out, me = b"ROFI_LAUNCH=" + sys.argv[1].encode(), sys.argv[2], {sys.argv[3], str(os.getpid())}
-skip = {"sh", "bash", "dash", "zsh", "env", "python3", "setsid", "rofi", "qs", "quickshell", "niri", "sleep"}
-names, end = [], time.time() + 1.5
-while time.time() < end:                 # Firefox's messenger process lives a few hundred ms
+# started before you pick something: an app's first moments count
+python3 -I - "$ROFI_LAUNCH" "$ROFI_LAUNCH_FILE.cmd" "$pid" $$ <<'PY' &
+import os, select, sys, time
+mark, out, rofi = b"ROFI_LAUNCH=" + sys.argv[1].encode(), sys.argv[2], int(sys.argv[3])
+notours = {str(rofi), sys.argv[4], str(os.getpid())}
+skip = {"sh", "bash", "dash", "zsh", "env", "python3", "setsid", "rofi", "qs", "quickshell", "niri", "sleep", "exe"}
+names, pids = [], []
+def scan():
+    changed = False
     for pid in filter(str.isdigit, os.listdir("/proc")):
-        if pid in me:
+        if pid in notours:
             continue
         try:
-            with open(f"/proc/{pid}/environ", "rb") as f:
-                if mark not in f.read().split(b"\0"):
-                    continue
+            if pid not in pids:
+                with open(f"/proc/{pid}/environ", "rb") as f:
+                    if mark not in f.read().split(b"\0"):
+                        continue
+                pids.append(pid); changed = True
             with open(f"/proc/{pid}/cmdline", "rb") as f:
                 arg = f.read().decode(errors="replace").split("\0")
         except OSError:
             continue
         n = os.path.basename(arg[0]).lower()
         if n and n not in skip and n not in names:
-            names.append(n)
-            with open(out, "w") as f:
-                f.write("\n".join([sys.argv[1], *names]) + "\n")
+            names.append(n); changed = True
+    if changed:
+        with open(out + ".new", "w") as f:
+            f.write("\n".join([sys.argv[1], " ".join(pids), *names]) + "\n")
+        os.replace(out + ".new", out)
+try:                                     # wait until rofi closes, without using any CPU
+    fd = os.pidfd_open(rofi)
+except OSError:
+    fd = None
+if fd is not None:
+    scan(); notours.update(pids); pids.clear(); names.clear()      # this script's own helpers, not the app
+    try: os.unlink(out)
+    except OSError: pass
+    select.select([fd], [], [])
+end = time.time() + 1.5
+while time.time() < end:                 # Firefox's messenger process lives a few hundred ms
+    scan()
     time.sleep(0.03)
 PY
+for _ in $(seq 1 30); do has_layer && break; sleep 0.05; done
+where=$({ niri msg --json layers; niri msg --json workspaces; } 2>/dev/null | python3 -I -c '
+import json, sys
+layers, spaces = (json.loads(l) for l in sys.stdin if l.strip())
+out = next((l["output"] for l in layers if l["namespace"] == "rofi"), "")
+ws = next((w["id"] for w in spaces if w["output"] == out and w["is_active"]), "")
+if out: print(out, ws, sep="\n")' 2>/dev/null)
+[[ -n $where ]] && printf '%s\n%s\n' "$ROFI_LAUNCH" "$where" > "$ROFI_LAUNCH_FILE.new" && mv "$ROFI_LAUNCH_FILE.new" "$ROFI_LAUNCH_FILE"
+if [[ $(qs ipc call osk isShown 2>/dev/null) == true ]]; then qs ipc call osk raise >/dev/null 2>&1
+elif [[ ${ROFI_OSK:-} == open ]] && kill -0 "$pid" 2>/dev/null; then qs ipc call osk open >/dev/null 2>&1; fi
+wait "$pid"; st=$?
+[[ -e $ROFI_LAUNCH_FILE ]] && touch "$ROFI_LAUNCH_FILE"      # the time counts from the moment rofi closed
+wait
 exit "$st"

@@ -17,7 +17,7 @@ and voice sections**; those are starting points, not finished features.
 - **Offline or online ISO?** Both give the same desktop. The offline one needs no network and is much faster.
 - **Umbriel by touch:** a plain Umbriel can't scroll its overview by finger
   ([issue](https://github.com/noctalia-dev/umbriel/issues/1435)). Installs with the `touch` group get a version with a fix. When an
-  Umbriel update replaces it, rofi > Scripts > *Update* offers to rebuild it (a few minutes), or run
+  Umbriel update replaces it, rofi > Scripts > *Update* offers to rebuild it (slow on a small tablet), or run
   `~/scripts/umbriel/touch-fix/umbriel-touch.sh install`. Once Umbriel has a fix itself, it keeps the official version.
 
 ## Installing: choices that matter on a tablet

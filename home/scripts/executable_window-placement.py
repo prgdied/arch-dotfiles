@@ -11,11 +11,12 @@
    Downside: opening a 2nd window of a single-process app (Firefox) on purpose on
    another monitor within FOLLOW_S of its first one sends it to the first one.
 
-2. Apps started from rofi open on the monitor rofi was used on, wherever the mouse is
-   by the time their window appears. rofi-launcher.sh writes that monitor to
-   $XDG_RUNTIME_DIR/rofi-launch; the first new window that belongs to the launch
-   (started from that rofi, or a new window of the already running app that was
-   picked) goes there. Focus stays where you are when it had to be moved.
+2. Apps started from rofi open on the workspace rofi was used on, wherever you are by the
+   time their window appears. rofi-launcher.sh writes that monitor + workspace to
+   $XDG_RUNTIME_DIR/rofi-launch and the processes rofi started to rofi-launch.cmd; windows
+   of those processes or their children go there, also a splash and the real window after it
+   (Discord: three), as long as they come within FOLLOW_S of each other. Focus stays where
+   you are when a window had to be moved.
 
 3. Steam (X11 via xwayland-satellite) sometimes names its friends list / toasts
    only after the window maps, which niri's open-time rules miss:
@@ -68,25 +69,40 @@ def environ(pid, name):
     return None
 
 
+def parents(pid):
+    """pid, its parent, grandparent ..."""
+    pid = str(pid)
+    for _ in range(12):
+        if pid in ("0", "1", ""):
+            return
+        yield pid
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                pid = f.read().rsplit(")", 1)[1].split()[1]
+        except (OSError, IndexError):
+            return
+
+
 def rofi_launch():
-    """The last launch from rofi, if recent: (id, monitor, names of the programs it started)."""
+    """The last launch from rofi, if recent: (id, monitor, workspace id, process numbers, program names)."""
     path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "rofi-launch")
     try:
         if time.time() - os.stat(path).st_mtime > LAUNCH_S:
             return None
         with open(path) as f:
-            lid, output = f.read().splitlines()[:2]
+            lid, output, ws = (f.read().splitlines() + [""])[:3]
     except (OSError, ValueError):
         return None
-    names = set()
+    pids, names = set(), set()
     try:
         with open(path + ".cmd") as f:
-            words = f.read().splitlines()
-        if words and words[0] == lid:
-            names = {n for w in words[1:] for n in (w, re.sub(r"(-stable|-bin|\.sh)$", "", w))}
-    except OSError:
+            lines = f.read().splitlines()
+        if lines and lines[0] == lid:
+            pids = set(lines[1].split())
+            names = {n for w in lines[2:] for n in (w, re.sub(r"(-stable|-bin|-desktop|\.sh)$", "", w))}
+    except (OSError, IndexError):
         pass
-    return lid, output, names
+    return lid, output, int(ws) if ws.isdigit() else None, pids, names
 
 
 class Placer:
@@ -97,7 +113,7 @@ class Placer:
         self.pending = {}      # new window id -> open time (follow not decided yet)
         self.steam_done = set()
         self.focus_hist = []   # recently focused window ids, newest last
-        self.launch_done = None   # rofi launch whose first window has been placed
+        self.launch = (None, 0.0)   # last rofi launch that got a window, and when its latest one opened
 
     # ── helpers ──────────────────────────────────────────────────────────
     def record(self, w, opened=None):
@@ -158,24 +174,35 @@ class Placer:
 
     # ── 2. apps started from rofi ────────────────────────────────────────
     def from_rofi(self, w):
-        """True when this window belongs to the last rofi launch (it is on rofi's monitor then)."""
+        """True when this window belongs to the last rofi launch (it is on rofi's workspace then)."""
         launch = rofi_launch()
-        if not launch or launch[0] == self.launch_done or self.is_toast(w):
+        if not launch or self.is_toast(w):
             return False
-        lid, output, names = launch
+        lid, output, ws_id, pids, names = launch
+        now = time.monotonic()
+        if self.launch[0] == lid and now - self.launch[1] > FOLLOW_S:
+            return False                 # its windows are up: a later one is yours
         pid, app = w.get("pid"), (w.get("app_id") or "").lower()
-        mine = pid and environ(pid, "ROFI_LAUNCH") == lid
-        if not mine:
+        mine = pid and (environ(pid, "ROFI_LAUNCH") == lid or any(p in pids for p in parents(pid)))
+        if not mine and self.launch[0] != lid:      # an app that was already running: by name, first window only
             mine = bool(names & {app, app.rsplit(".", 1)[-1], comm(pid).lower() if pid else ""} - {""})
         if not mine:
             return False
-        self.launch_done = lid
-        here = self.workspaces.get(w.get("workspace_id")) or {}
-        there = next((x for x in self.workspaces.values() if x["output"] == output and x["is_active"]), None)
-        if here.get("output") in (None, output) or there is None:
-            return True                  # already right, or a scratchpad window, or that monitor is gone
+        self.launch = (lid, now)
+        here = self.workspaces.get(w.get("workspace_id"))
+        spaces = [x for x in self.workspaces.values() if x["output"] == output]
+        if not here or not spaces:
+            return True                  # a scratchpad window, or that monitor is gone
+        there = self.workspaces.get(ws_id)
+        if not there or there["output"] != output:
+            # an empty workspace is dropped when you leave it: the empty one at the end is the same thing
+            there = max(spaces, key=lambda x: x["idx"])
+        if here["id"] == there["id"]:
+            return True
         back_to = self.prev_focus(w["id"])
-        act("move-window-to-monitor", "--id", str(w["id"]), output)
+        if here["output"] != output:
+            act("move-window-to-monitor", "--id", str(w["id"]), output)
+        act("move-window-to-workspace", "--window-id", str(w["id"]), "--focus", "false", str(there["idx"]))
         self.hist[w["id"]].update(ws=there["id"], output=output, idx=there["idx"])
         focused = next((x["id"] for x in niri_json("windows") or [] if x["is_focused"]), None)
         if focused == w["id"] and back_to is not None:

@@ -3,7 +3,7 @@
 # Temporary, until Umbriel has it: https://github.com/noctalia-dev/umbriel/issues/1435
 #   umbriel-touch.sh status          is the fix in, and is there something to do?
 #   umbriel-touch.sh install         rebuild Arch's current Umbriel with the fix and install it (asks for your password)
-#   umbriel-touch.sh build DIR       only build: puts the package in DIR
+#   umbriel-touch.sh build DIR       only build, and run Umbriel's own tests: puts the package in DIR (for the ISO)
 #   umbriel-touch.sh offer           asks, but only when an update has replaced the fixed version (rofi "Update")
 # Back to the official one: sudo pacman -S umbriel
 #
@@ -18,13 +18,13 @@ skipped=${XDG_STATE_HOME:-$HOME/.local/state}/umbriel-touch-skipped
 
 say() { printf '\e[1;34m==>\e[0m %s\n' "$*"; }
 die() { printf '\e[1;31m==>\e[0m %s\n' "$*" >&2; exit 1; }
-useless() { say "$*"; say "Keeping the official Umbriel."; rm -rf "$work"; exit 3; }
+useless() { say "$*"; say "Keeping the official Umbriel."; cd /; rm -rf "$work"; exit 3; }
 
 official() { LC_ALL=C pacman -Si umbriel 2>/dev/null | sed -n 's/^Version *: //p' | head -1; }
 installed() { pacman -Q umbriel 2>/dev/null | cut -d' ' -f2; }
 fixed() { [[ ${1##*-} == *.* ]]; }          # our builds have a release number like 2.1
 
-build() {   # OUT_DIR
+build() {   # OUT_DIR [notests]
     local out ver src p fit='' closed
     ver=$(official); [[ -n $ver ]] || die "No umbriel in the package databases (sudo pacman -Sy)."
     for p in git makepkg patch curl; do command -v $p >/dev/null || die "$p is missing (sudo pacman -S --needed base-devel git)."; done
@@ -33,7 +33,7 @@ build() {   # OUT_DIR
 
     say "Umbriel $ver: getting Arch's recipe and the source"
     git -c advice.detachedHead=false clone -q --depth 1 --branch "${ver/:/-}" \
-        https://gitlab.archlinux.org/archlinux/packaging/packages/umbriel.git "$work/recipe" || die "Couldn't get Arch's recipe for $ver."
+        https://gitlab.archlinux.org/archlinux/packaging/packages/umbriel.git "$work/recipe" 2>/dev/null || die "Couldn't get Arch's recipe for $ver."
     cd "$work/recipe" || exit 1
     # the developers' keys come with the recipe; kept apart from your own
     export GNUPGHOME=$work/gnupg PKGDEST=$out SRCDEST=$work/src BUILDDIR=$work/build
@@ -41,8 +41,14 @@ build() {   # OUT_DIR
     sed -i -E 's/^pkgrel=([0-9]+)$/pkgrel=\1.1/' PKGBUILD
     grep -qE '^pkgrel=[0-9]+\.1$' PKGBUILD || die "Arch's recipe looks different now; this script needs an update."
     echo "options+=('!debug')" >> PKGBUILD
+    # On your own PC without the tests: they take most of the building, and some depend on the machine (they fail
+    # when you have an Umbriel config, or on some graphics drivers)
+    if [[ ${2:-} == notests ]]; then
+        sed -i 's/arch-meson /arch-meson -Dtests=disabled /' PKGBUILD
+        echo 'check() { :; }' >> PKGBUILD
+    fi
     makepkg -od --noconfirm >"$work/log" 2>&1 || { tail -15 "$work/log"; die "Couldn't get the source (log: $work/log)."; }
-    src=$(find "$work/build" -maxdepth 5 -path '*/src/overview/overview.cpp' -printf '%h\n' | head -1); src=${src%/src/overview}
+    src=$(find "$work/build" -maxdepth 8 -path '*/src/overview/overview.cpp' -printf '%h\n' | head -1); src=${src%/src/overview}
     [[ -f $src/meson.build ]] || die "The source looks different now; this script needs an update."
 
     # already in? Either our own change, or the issue was solved before this version was made
@@ -62,10 +68,10 @@ if d.get("state_reason") == "completed": print(int(datetime.datetime.fromisoform
     [[ -n $fit ]] || useless "The touch fix doesn't fit Umbriel $ver any more (its code changed)."
     patch -d "$src" -Np1 -i "$fit" >>"$work/log" || die "Applying ${fit##*/} failed."
 
-    say "Building with ${fit##*/}, including Umbriel's own tests (a few minutes)"
+    say "Building with ${fit##*/} (minutes on a fast PC, much longer on a small tablet)"
     local limit=()                          # Ninja has no setting for the number of jobs, but it counts the CPUs it may use
     [[ -n ${CMAKE_BUILD_PARALLEL_LEVEL:-} ]] && (( CMAKE_BUILD_PARALLEL_LEVEL < $(nproc) )) && limit=(taskset -c "0-$((CMAKE_BUILD_PARALLEL_LEVEL - 1))")
-    sudo -v || die "Needs sudo for the build tools."
+    sudo true || die "Needs sudo for the build tools."
     "${limit[@]}" makepkg -efsr --noconfirm >>"$work/log" 2>&1 || { tail -25 "$work/log"; die "Building failed (log: $work/log). The installed Umbriel is unchanged."; }
     package=$(find "$out" -maxdepth 1 -name "umbriel-${ver#*:}.1-*.pkg.tar.*" ! -name '*.sig' | head -1)
     [[ -n $package ]] || die "No package came out (log: $work/log)."
@@ -73,8 +79,8 @@ if d.get("state_reason") == "completed": print(int(datetime.datetime.fromisoform
 }
 
 install_it() {
-    local out; out=$(mktemp -d /var/tmp/umbriel-touch.XXXX); trap 'rm -rf "$out"' EXIT
-    build "$out"
+    local out; out=$(mktemp -d /var/tmp/umbriel-touch.XXXX); trap "rm -rf '$out'" EXIT
+    build "$out" notests
     sudo pacman -U --noconfirm "$package" || die "Installing failed."
     rm -f "$skipped"
     say "Done: Umbriel $(installed). It is used from your next login."
@@ -93,7 +99,7 @@ case ${1:-status} in
         i=$(installed)
         [[ -n $i && $i == "$(official)" && $i != "$(cat "$skipped" 2>/dev/null)" ]] || exit 0
         echo; echo "Umbriel $i is the official version: its overview can't be scrolled by finger."
-        read -rp "Rebuild it with the touch fix (a few minutes)? [Y/n] " a
+        read -rp "Rebuild it with the touch fix (minutes on a fast PC, much longer on a small tablet)? [Y/n] " a
         if [[ ${a,,} == n* ]]; then
             mkdir -p "${skipped%/*}"; echo "$i" > "$skipped"; echo "Not asking again for this version."; exit 0
         fi
