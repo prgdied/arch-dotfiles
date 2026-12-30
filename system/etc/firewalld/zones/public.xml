@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>Public</short>
+  <description>Every network not marked as home (the default): nothing can connect to this PC. Outgoing connections work as usual.</description>
+  <service name="dhcpv6-client"/>
+  <forward/>
+</zone>

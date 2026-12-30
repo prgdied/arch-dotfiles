@@ -7,6 +7,8 @@ linux-firmware
 efibootmgr
 zram-generator
 networkmanager
+# firewall: nothing can connect to the PC until a network is marked as home (scripts/firewall.sh)
+firewalld
 openssh
 git
 chezmoi

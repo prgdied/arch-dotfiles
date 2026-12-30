@@ -346,7 +346,8 @@ if has_app remote && [[ -z ${SSH:-} && ${ASSUME_YES:-no} != yes ]]; then
     cat <<'EOF'
 
   SSH logins: open a terminal on this PC from your other devices. Anyone on the same network can
-  then try your username and password, so only turn it on with a strong password.
+  then try your username and password, so only turn it on with a strong password. The firewall
+  lets SSH through on every network; "firewall.sh ssh home" limits it to home later.
 
 EOF
 fi
@@ -829,8 +830,23 @@ defaultPref("layout.css.prefers-color-scheme.content-override", 0);
 EOF
 fi
 
+# firewall: every network starts as "nothing can connect to this PC"; scripts/firewall.sh home opens SSH, KDE Connect,
+# Syncthing, Sunshine... on the networks its owner trusts. Tailscale counts as home. Rules: system/etc/firewalld
+fw_src="$SCRIPT_DIR/../system/etc/firewalld"
+for d in zones services; do
+    install -d -m750 "$MNT/etc/firewalld" "$MNT/etc/firewalld/$d"
+    install -m644 "$fw_src/$d"/*.xml "$MNT/etc/firewalld/$d/"
+done
+# strict (the default) can drop Tailscale's own IPv6 packets while an exit node is in use
+sed -i 's/^IPv6_rpfilter=.*/IPv6_rpfilter=loose/' "$MNT/etc/firewalld/firewalld.conf"
+if [[ $SSH == yes ]]; then     # chosen in the installer, so it has to work on the first start with nobody at the PC
+    in_chroot "firewall-offline-cmd -q --zone=public --add-service=ssh" && touch "$MNT/etc/firewalld-ssh-everywhere" \
+        || warn "couldn't open SSH in the firewall; on the PC itself: ~/scripts/firewall.sh ssh everywhere"
+fi
+in_chroot "firewall-offline-cmd --check-config" >/dev/null || warn "firewalld doesn't accept its rules: check with sudo firewall-cmd --check-config"
+
 # services
-svc=(NetworkManager sddm bluetooth fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer)
+svc=(NetworkManager firewalld sddm bluetooth fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer)
 [[ $nvidia == yes ]] && svc+=(nvidia-suspend nvidia-resume nvidia-hibernate)
 for s in qemu-guest-agent vboxservice vmtoolsd; do [[ -e "$MNT/usr/lib/systemd/system/$s.service" ]] && svc+=("$s"); done
 # Docker and libvirt start on first use (socket activation), not at every boot: less background work and
@@ -1116,6 +1132,13 @@ fi
 if [[ $SSH == yes ]]; then
     printf '\n%s==> SSH%s logins are on:  ssh %s@ADDRESS   (off again: sudo systemctl disable --now sshd)\n' "$c_ok" "$c_off" "$USERNAME"
 fi
+printf '\n%s==> Firewall%s is on: %s can connect to this PC yet.\n' "$c_ok" "$c_off" "$([[ $SSH == yes ]] && echo "only SSH" || echo nothing)"
+echo "    At home, run  ~/scripts/firewall.sh home  once$([[ $SSH == yes ]] && echo " (over SSH works too)"): it trusts the network you're on for"
+echo "    Sunshine / Moonlight, KDE Connect, Syncthing, LocalSend, finding printers and SSH."
+if [[ $SSH == yes ]]; then
+    echo "    SSH is open on EVERY network, because you chose SSH logins. For a laptop, close it elsewhere"
+    echo "    afterwards:  ~/scripts/firewall.sh ssh home   (then: home network + Tailscale only)"
+fi
 if (( ${#fp[@]} )); then
     printf '\n%s==> Fingerprint reader%s found. Add a finger after logging in:  fprintd-enroll   (unlocks the lock screen)\n' "$c_ok" "$c_off"
 fi
@@ -1128,6 +1151,7 @@ fi
 if [[ $AUTOLOGIN == ondemand ]]; then
     printf '\n%s==> Login from another device%s, after a start of this PC:\n\n      ssh %s@ADDRESS sudo remote-login\n\n' "$c_ok" "$c_off" "$USERNAME"
     echo "    It logs you in with the screen locked; then connect with Moonlight and type your password."
+    echo "    The first time, also run  ~/scripts/firewall.sh home  over SSH, or the firewall blocks Moonlight."
     echo "    From outside your home network you also need Tailscale (or another VPN) on both devices."
 fi
 if [[ $AUTOLOGIN == yes ]]; then

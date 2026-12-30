@@ -47,6 +47,10 @@ and voice sections**; those are starting points, not finished features.
   `~/scripts/touch-mode.sh autostart on`.
 - You get a bigger bar, a ☰ handle top right, swipes, and a 3-finger tap for the keyboard.
 - Wi-Fi: tap the network icon in the bar. The keyboard comes up for the password.
+- **Firewall:** it starts out blocking everything that connects *to* the tablet. Browsing, Home Assistant in the browser
+  and updates are not affected. For KDE Connect, Syncthing, LocalSend, finding printers or SSH, connect to your home Wi-Fi
+  and run `~/scripts/firewall.sh home` once. SSH is already open if you chose SSH logins in the installer; to allow it at
+  home only: `~/scripts/firewall.sh ssh home`.
 - Text too small or too big: set the screen's scale. Umbriel: `[output.NAME]` in `~/.config/umbriel/config.toml` (names:
   `umbriel outputs`). niri: an `output` block in `~/.config/niri/config.kdl` (`niri msg outputs`).
 - **The screen turns with the tablet** while touch mode is on, in niri and Umbriel, if it has a rotation sensor. Keep it still:
@@ -114,6 +118,9 @@ Start it at login: Umbriel, a line in the `autostart` list in `config.toml`; nir
 - Actions: `POST /api/services/<domain>/<service>`.
 - **Keep the access token out of the repo** (say `~/.config/ha-panel/token`, mode 600), and don't pass it on a command line,
   where other programs can read it.
+- The tablet connects out to Home Assistant, so the firewall is not in the way. If Home Assistant has to connect **to** the
+  tablet (SSH commands, a voice satellite, a browser add-on with its own web server), mark your Wi-Fi as home, and open any
+  extra port: `sudo firewall-cmd --permanent --zone=home --add-port=PORT/tcp && sudo firewall-cmd --reload`
 - Gestures can call Home Assistant too: `touch-mode.sh binds`, pick a gesture, **c** for a custom command.
 
 ## Voice
@@ -137,6 +144,7 @@ Nothing for voice is built in yet. Home Assistant's **Assist** has separate part
 |---|---|
 | Screen doesn't turn | `monitor-sensor --accel` shows what the sensor says while you turn it ("No accelerometer": Linux doesn't see one). Log: `$XDG_RUNTIME_DIR/touch-mode/rotate.log` |
 | Screen turns the wrong way | the sensor is mounted differently and needs a `hwdb` entry (`ACCEL_MOUNT_MATRIX`, see `/usr/lib/udev/hwdb.d/60-sensor.hwdb`) |
+| Another device can't reach the tablet (KDE Connect, SSH, voice satellite) | the firewall: `~/scripts/firewall.sh status`, then `home` on your own Wi-Fi |
 | No swipes | is `lisgd` installed and touch mode on? `~/scripts/touch-mode.sh status`, then `refresh` |
 | On-screen keyboard shows but types nothing | your user needs access to `/dev/uinput` (`/etc/udev/rules.d/60-uinput-user.rules`, written by the installer); restart |
 | A changed or new panel doesn't appear | `qs ipc call shell reload`; after adding a **new** `.qml` file, restart Quickshell |

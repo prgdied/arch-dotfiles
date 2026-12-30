@@ -31,6 +31,22 @@ pywal colors that follow your wallpaper, and a one-shot installer.
 4. Reboot and log in. With both desktops installed, click the session name at the bottom left of
    the login screen to choose; it remembers the last one.
 
+### Firewall
+
+The firewall (firewalld) is on from the start, and every network counts as public: nothing can connect to
+your PC, while browsing, downloads and everything else you start yourself work as usual. At home, run this once:
+
+    ~/scripts/firewall.sh home
+
+It trusts the network you're on for SSH, Syncthing, KDE Connect, LocalSend, Sunshine and finding printers.
+Until then those don't work. **SSH is the exception:** if you turned on SSH logins in the installer, it is open
+on every network, so you can reach the PC from the first start (and run the command above over SSH). On a laptop,
+limit it afterwards with `~/scripts/firewall.sh ssh home`: home network and Tailscale only.
+Tailscale is always allowed. `firewall.sh away` undoes it, `firewall.sh status` shows what is trusted.
+Not covered: ports published by Docker containers (Docker opens those itself), and programs on your PC
+connecting out. To open something else at home (a game server on port 25565, say):
+`sudo firewall-cmd --permanent --zone=home --add-port=25565/tcp && sudo firewall-cmd --reload`
+
 ### Printing, fingerprint, remote access
 
 - **Printers** need no setup if they are driverless (AirPrint / IPP Everywhere: most network and USB
@@ -52,7 +68,8 @@ With the streaming group picked, the installer asks two more questions. Both are
   while the PC waits at its login screen. Pick one:
   1. *Nothing special* (default): log in at the PC first.
   2. *From another device, when you want to*: `ssh YOU@PC sudo remote-login` logs you in with the screen
-     locked; then connect with Moonlight and type your password there. Turns SSH logins on, so use a
+     locked; then connect with Moonlight and type your password there (once, over SSH, also run
+     `~/scripts/firewall.sh home`, or the firewall blocks Moonlight). Turns SSH logins on, so use a
      strong password. That one command needs no sudo password; nothing else changes.
      Turn it off: `sudo rm /usr/local/bin/remote-login /etc/sudoers.d/remote-login /etc/sddm.conf.d/99-remote-login.conf`
   3. *Always by itself*, then the lock screen.

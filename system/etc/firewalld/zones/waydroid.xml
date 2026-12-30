@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone target="ACCEPT">
+  <short>Waydroid</short>
+  <description>Android apps: internet through this PC, but no access to its own services (same idea as firewalld's libvirt zone).</description>
+  <interface name="waydroid0"/>
+  <service name="dhcp"/>
+  <service name="dns"/>
+  <protocol value="icmp"/>
+  <protocol value="ipv6-icmp"/>
+  <rule priority="32767">
+    <reject/>
+  </rule>
+</zone>
