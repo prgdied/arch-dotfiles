@@ -3,7 +3,9 @@
 # Pick what to do, pick a picture; the result opens floating in feh and is kept in ~/Pictures/gowall.
 #   Gowall [PICTURE]      with a picture: only asks what to do
 # In feh: 1 = use as wallpaper, 2 = copy it, arrows = the other results. "Last result" adds another step.
-# Needs: gowall, rofi, zenity, feh. GIFs open in mpv (feh doesn't play them).
+# iPhone and other odd types (HEIC, JXL, TIFF, PSD ...) are turned into a PNG first; what counts is the
+# file's contents, not its ending. "Paste a location" takes a path, with or without quotes, ~ or file://.
+# Needs: gowall, rofi, zenity, feh; imagemagick + libheif for the odd types. GIFs open in mpv (feh doesn't play them).
 # Works on this machine only; removing backgrounds and upscaling download their model the first time.
 
 out=$HOME/Pictures/gowall
@@ -35,9 +37,36 @@ do=$(menu "Gowall" "ASCII art" "Recolor" "Remove background" "Upscale" "Pixel ar
 
 # ── with which picture ──────────────────────────────────────────────────────
 pics=()
+tmp=$(mktemp -d) || fail "Can't make a temporary folder"; trap 'rm -rf "$tmp"' EXIT
 pick() {
+    local t types=
+    for t in png jpg jpeg jfif webp gif avif heic heics heif heifs heivc hif jxl jp2 tif tiff bmp svg ico psd tga dng; do
+        types+=" *.$t *.${t^^}"
+    done
     zenity --file-selection "$@" --filename="$HOME/Pictures/" \
-        --file-filter="Pictures | *.png *.PNG *.jpg *.JPG *.jpeg *.JPEG *.webp *.gif *.avif" 2>/dev/null
+        --file-filter="Pictures |$types" --file-filter="All files | *" 2>/dev/null
+}
+clean_path() {   # clean_path TEXT: a pasted location as a plain path
+    local p=$1
+    p=${p#"${p%%[![:space:]]*}"}; p=${p%"${p##*[![:space:]]}"}
+    case $p in \"*\"|\'*\') p=${p:1:-1} ;; esac
+    if [[ $p == file://* ]]; then p=${p#file://}; p=${p//\\/\\\\}; printf -v p '%b' "${p//%/\\x}"; fi
+    [[ $p == "~/"* ]] && p=$HOME/${p:2}
+    [[ -e $p ]] || p=${p//\\ / }     # "My\ picture.png", as copied from a terminal
+    printf '%s' "$p"
+}
+readable() {   # readable PICTURE: sets $ready to it, or to a PNG copy if gowall can't open that type
+    local e=${1##*.} n=${1##*/} d
+    ready=$1
+    case ${e,,}:$(file -Lb --mime-type -- "$1") in
+        png:image/png|jpg:image/jpeg|jpeg:image/jpeg|webp:image/webp|gif:image/gif|avif:image/avif) return ;;
+    esac
+    d=$(mktemp -d -p "$tmp"); ready=$d/${n%.*}.png
+    say "Converting $n first"
+    magick "${1}[0]" -auto-orient -define png:compression-level=1 "$ready" </dev/null >/dev/null 2>&1
+    [[ -s $ready ]] || heif-dec "$1" "$ready" </dev/null >/dev/null 2>&1
+    [[ -s $ready ]] || ffmpeg -v error -nostdin -i "$1" -frames:v 1 "$ready" >/dev/null 2>&1
+    [[ -s $ready ]] || fail "Can't read $n as a picture"
 }
 if [[ $do == "GIF from pictures" ]]; then
     mapfile -t pics < <(pick --multiple --separator=$'\n' --title="Pictures for the GIF (played by name)" | sort -V)
@@ -46,19 +75,24 @@ if [[ $do == "GIF from pictures" ]]; then
 elif [[ -n $1 ]]; then
     pics=("$(realpath "$1")")
 else
-    src=("Choose a file" "Current wallpaper")
+    src=("Choose a file" "Paste a location" "Current wallpaper")
     wl-paste --list-types 2>/dev/null | grep -q '^image/' && src+=("Copied picture")
     [[ -n $last ]] && src+=("Last result: ${last##*/}")
     case $(menu "$do" "${src[@]}") in
         "Choose a file")     f=$(pick --title="Gowall: $do") || exit 0 ;;
+        "Paste a location")
+            f=$(rofi -dmenu -p "Location" -mesg "Paste the picture's location (Ctrl+V), then Enter" </dev/null) || exit 0
+            f=$(clean_path "$f"); [[ -f $f ]] || fail "No file at: $f" ;;
         "Current wallpaper") f=$(awww query 2>/dev/null | sed -n 's/^.*image: //p' | head -1) ;;
-        "Copied picture")    f=$(mktemp -d)/copied.png; trap 'rm -rf "${f%/*}"' EXIT; wl-paste -t image/png > "$f" ;;
+        "Copied picture")    f=$tmp/copied.png; wl-paste -t image/png > "$f" ;;
         "Last result"*)      f=$last ;;
         *) exit 0 ;;
     esac
     pics=("$f")
 fi
-in=${pics[0]}; [[ -s $in ]] || fail "Can't read that picture"
+orig=${pics[0]}; [[ -s $orig ]] || fail "Can't read that picture"
+for i in "${!pics[@]}"; do readable "${pics[i]}"; pics[i]=$ready; done
+in=${pics[0]}
 name=${in##*/}; name=${name%.*}; ext=${in##*.}; ext=${ext,,}; [[ $ext == jpeg ]] && ext=jpg
 case $ext in png|jpg|webp) ;; *) ext=png ;; esac
 
@@ -141,11 +175,12 @@ while [[ -e $new ]]; do new=$base-$n.$to; n=$((n + 1)); done
 # ── do it ───────────────────────────────────────────────────────────────────
 [[ -n $wait ]] && say "$do: working on it. The first time also downloads what it needs."
 log=$(gowall "${cmd[@]}" --output "$new" --preview false --yes 2>&1 </dev/null)
+rm -rf "$tmp"      # here too: the exec below skips the trap
 [[ -s $new ]] || fail "$do didn't work: $(sed 's/\x1b\[[0-9;]*m//g' <<< "$log" | grep -v '^ *$' | tail -1 | cut -c1-200)"
 
 size() { numfmt --to=iec --suffix=B "$(stat -c %s "$1")"; }
 msg="Saved as ${new##*/}"
-[[ $do == "Make smaller" ]] && msg="$(size "$in") → $(size "$new"), saved as ${new##*/}"
+[[ $do == "Make smaller" ]] && msg="$(size "$orig") → $(size "$new"), saved as ${new##*/}"
 
 # ── show it: floating, centered, at most three quarters of the screen ────────
 read -r W H < <(niri msg --json focused-output 2>/dev/null | jq -r '.logical | "\(.width) \(.height)"' 2>/dev/null)
