@@ -46,3 +46,10 @@ vps/
 # python bytecode caches
 **/__pycache__
 
+# Sunshine's stream hook + Rotate Desktop: only where Sunshine is installed (install.sh's default sunshine.conf calls
+# the hook). lookPath, not the config: install.sh writes sunshine.conf after its first chezmoi apply.
+# Keep this out of the personal blocks: .chezmoiremove has the same rule, and chezmoi stops when only that one is there.
+{{ if and (ne .chezmoi.hostname "arch") (not (lookPath "sunshine")) }}
+scripts/sunshine-prep.sh
+scripts/rofi/Rotate Desktop
+{{ end }}
