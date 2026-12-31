@@ -1376,6 +1376,7 @@ if [[ -f "$MNT$guides/tldr-pages.en.zip" ]]; then
     in_chroot "chown -R $USERNAME: /home/$USERNAME/.cache"
 fi
 fi
+# frame native: no minimize/maximize/close buttons, like the other windows
 # Obsidian: a starter vault (Home page, topics, two plugins) in ~/Documents/Notes, the folder of the rofi notes menu
 if has_app office; then
     notes=$(dirname "$guides")/Notes
@@ -1383,7 +1384,7 @@ if has_app office; then
         mkdir -p "$MNT$notes" "$MNT/home/$USERNAME/.config/obsidian"
         cp -r "$SCRIPT_DIR/obsidian/vault/." "$MNT$notes/"
         [[ -e $MNT/home/$USERNAME/.config/obsidian/obsidian.json ]] \
-            || printf '{"vaults":{"%s":{"path":"%s","ts":%s000,"open":true}}}\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" \
+            || printf '{"frame":"native","vaults":{"%s":{"path":"%s","ts":%s000,"open":true}}}\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" \
                 "$notes" "$(date +%s)" > "$MNT/home/$USERNAME/.config/obsidian/obsidian.json"
         in_chroot "chown -R $USERNAME: /home/$USERNAME/.config/obsidian '$notes'"
     fi
