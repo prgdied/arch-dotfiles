@@ -74,7 +74,7 @@ Item {
 
     Process {
         id: calProc; running: false
-        command: ["bash", "-c", "chromium --app=https://calendar.google.com &"]
+        command: ["bash", "-c", "u=https://calendar.google.com; if command -v chromium >/dev/null; then chromium --app=$u & else xdg-open $u & fi"]
     }
     MouseArea {
         anchors.fill: parent

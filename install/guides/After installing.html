@@ -55,13 +55,51 @@ Type the password, then run <code>sudo secure-boot tpm</code>.</td></tr>
 earlier state</b>. On a running system: launcher, scripts, <b>Snapshots</b>. Your own files stay as they are.
 The menu entry with <b>lts</b> starts a spare, older kernel; try that first if the PC won't start.</p>
 
+<h2>What's what</h2>
+<table>
+<tr><td>Arch icon</td><td>Left in the bar. Click: launcher. Right-click: wallpapers. Point at it: icons of programs running in the
+background.</td></tr>
+<tr><td>Middle of the bar</td><td>Click: music and volume. Right-click: microphone on or off.</td></tr>
+<tr><td>Right side</td><td>Network and Bluetooth, battery (brightness, power profile), bell (notifications; right-click for do not
+disturb), weather, clock (Google Calendar). Click one to open it.</td></tr>
+<tr><td>Windows</td><td>They sit side by side on a strip that scrolls. <kbd>Mod</kbd> <kbd>Left</kbd> <kbd>Right</kbd> moves along it,
+<kbd>Mod</kbd> <kbd>`</kbd> shows everything at once, <kbd>Mod</kbd> <kbd>C</kbd> closes a window (there are no close buttons).</td></tr>
+<tr><td>Launcher tabs</td><td>Besides programs: things you copied earlier, notes, files, and the scripts.</td></tr>
+<tr><td>Screenshot</td><td><kbd>Print</kbd> for a part, <kbd>Mod</kbd> <kbd>Shift</kbd> <kbd>S</kbd> for the whole screen. They are saved in
+<code>~/Pictures/Screenshots</code> and copied.</td></tr>
+<tr><td>Record the screen</td><td><kbd>Mod</kbd> <kbd>Shift</kbd> <kbd>R</kbd> starts and stops.</td></tr>
+</table>
+
+<h2>Installing programs</h2>
+<table>
+<tr><td><code>yay word</code></td><td>Search and pick from a list. Names starting with <b>aur/</b> are made by other users: prefer the ones
+without it, and look at what you install.</td></tr>
+<tr><td><code>sudo pacman -S name</code></td><td>Install one from Arch itself.</td></tr>
+<tr><td><code>sudo pacman -Rs name</code></td><td>Remove it, with what only it needed.</td></tr>
+</table>
+
+<h2>VPN</h2>
+<p>A shield in the bar shows when one is on; right-click it to turn it off.</p>
+<table>
+<tr><td>VPN provider</td><td>Many offer a WireGuard file to download. Add it with
+<code>nmcli connection import type wireguard file NAME.conf</code> (keep the name short, without spaces). It turns on right away.
+After that: <code>nmcli connection up NAME</code> and <code>down NAME</code>. To not start it by itself:
+<code>nmcli connection modify NAME autoconnect no</code>.</td></tr>
+<tr><td>Your own devices</td><td>Tailscale (below) connects your own PCs and phone from anywhere. If one of them is set up as an exit
+node, launcher, scripts, <b>VPN Exit Node</b> sends all your internet traffic through it.</td></tr>
+</table>
+
 <h2>Make it yours</h2>
 <table>
 <tr><td>Wallpaper</td><td>Put pictures in <code>~/Pictures/Wallpapers</code>. <kbd>Mod</kbd> <kbd>T</kbd> picks one, <kbd>Mod</kbd>
-<kbd>Shift</kbd> <kbd>T</kbd> a random one. The colors follow it.</td></tr>
+<kbd>Shift</kbd> <kbd>T</kbd> a random one. The colors follow it. <b>Rotate Wallpapers</b> (launcher, scripts) changes it by itself.</td></tr>
 <tr><td>Lock screen</td><td>Launcher, scripts, <b>Lock Screen Image</b>: a picture, the wallpaper or black.</td></tr>
 <tr><td>niri or Umbriel</td><td>If you installed both: choose at the bottom left of the login screen. Your keys and settings are nearly the
 same in both.</td></tr>
+<tr><td>Font</td><td>Launcher, scripts, <b>System Font</b>.</td></tr>
+<tr><td>Weather</td><td>Wrong place? Write your city or ZIP code in <code>~/.config/quickshell/weather-location</code>.</td></tr>
+<tr><td>Settings</td><td>They are text files in <code>~/.config</code>, for example <code>niri/config.kdl</code> or
+<code>umbriel/config.toml</code> (keys, screens).</td></tr>
 <tr><td>All keys</td><td><kbd>Mod</kbd> <kbd>Shift</kbd> <kbd>/</kbd></td></tr>
 </table>
 
@@ -73,8 +111,10 @@ screen.</td></tr>
 <tr><td>Obsidian</td><td>The first time, choose "Trust author and enable plugins". Your notes are in
 <code>~/Documents/Notes</code>.</td></tr>
 <tr><td>Tailscale</td><td><code>sudo tailscale up --operator=$USER</code> and sign in with the link it shows.</td></tr>
-<tr><td>Sunshine</td><td>Open <code>https://localhost:47990</code> (the browser's warning is expected), make a username and password, then pair
-Moonlight with the PIN it shows.</td></tr>
+<tr><td>Sunshine</td><td>Streams this PC to a phone, TV or laptop. On this PC, open <code>https://localhost:47990</code> (the browser's warning is
+expected) and make a username and password. In Moonlight on the other device, add this PC; type the PIN it shows on Sunshine's
+PIN page. Not found? Run <code>~/scripts/firewall.sh home</code>, or add the PC by its address: <code>ip -br a</code> shows
+it.</td></tr>
 <tr><td>SSH on a laptop</td><td>If you turned SSH on, it is open on every network. <code>~/scripts/firewall.sh ssh home</code> limits it to
 home and Tailscale.</td></tr>
 <tr><td>A download you don't trust</td><td>Launcher, scripts, <b>Check Download</b>. The first time it offers to get the list of known

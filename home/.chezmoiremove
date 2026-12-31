@@ -3,6 +3,7 @@
 .config/wal/templates/colors-rofi-dark.rasi
 scripts/rofi/Stopwatch
 scripts/rofi/X4 Manga
+scripts/rofi/PDF to Text
 scripts/Astroterm.sh
 scripts/quickshell/Astroterm.sh
 scripts/RofiClipboard.sh
