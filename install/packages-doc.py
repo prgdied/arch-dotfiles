@@ -100,6 +100,7 @@ def hardware_pkgs():
 def iso_doc():
     official = [("base", None, p) for _, _, p in pkgs_from(PKG / "base.txt")]
     official += [("desktop", None, p) for _, _, p in pkgs_from(PKG / "desktop.txt")]
+    official += [("snapshots", None, p) for _, _, p in pkgs_from(PKG / "snapshots.txt")]
     for d in ("niri", "umbriel"):
         official += [(d, None, p) for _, _, p in pkgs_from(PKG / f"desktop-{d}.txt")]
     aur = [("desktop", None, p) for _, _, p in pkgs_from(PKG / "desktop-aur.txt")]
@@ -136,6 +137,8 @@ def iso_doc():
            table([off_row(p) for g, _, p in official if g == "base"], ["Package", "Repo", "Description"]), "",
            "### Desktop (official)", "",
            table([off_row(p) for g, _, p in official if g == "desktop"], ["Package", "Repo", "Description"]), "",
+           "### Snapshots (official; `SNAPSHOTS=yes`, the default)", "",
+           table([off_row(p) for g, _, p in official if g == "snapshots"], ["Package", "Repo", "Description"]), "",
            "### niri session (official; `DESKTOPS=both` or `niri`)", "",
            table([off_row(p) for g, _, p in official if g == "niri"], ["Package", "Repo", "Description"]), "",
            "### Umbriel session (official; `DESKTOPS=both` or `umbriel`)", "",

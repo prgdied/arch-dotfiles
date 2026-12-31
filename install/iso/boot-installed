@@ -10,8 +10,8 @@ esp=$(blkid -t PARTLABEL=arch-boot -o device 2>/dev/null | grep "^$disk" | head 
 [[ -n "$esp" ]] || esp=$(blkid -t PARTLABEL=EFI -o device 2>/dev/null | grep "^$disk" | head -1 || true)
 [[ -n "$esp" ]] || { echo "Found $root but no boot partition on $disk."; exit 1; }
 mnt=$(mktemp -d); mount -o ro "$esp" "$mnt"; trap 'umount "$mnt" 2>/dev/null || true' EXIT
-entry=$(ls "$mnt"/loader/entries/arch*.conf 2>/dev/null | grep -vE 'fallback|lts' | head -1 || true)
-uki=$(ls "$mnt"/EFI/Linux/arch*.efi 2>/dev/null | grep -vE 'fallback|lts' | sort | tail -1 || true)
+entry=$(ls "$mnt"/loader/entries/arch*.conf 2>/dev/null | grep -vE 'fallback|lts|restore' | head -1 || true)
+uki=$(ls "$mnt"/EFI/Linux/arch*.efi 2>/dev/null | grep -vE 'fallback|lts|restore' | sort | tail -1 || true)
 if [[ ! -f "$entry" && -f "$uki" ]]; then       # prepared for Secure Boot: kernel, initramfs and options in one file
     python3 -I - "$uki" <<'PY'
 import struct, sys

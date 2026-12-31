@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Go back to how the system was before an update. Your files (/home) are never part of this and never change.
+#
+#   snapshots                 list them, and choose one to go back to
+#   snapshots save "text"     make one now
+#   snapshots back N          go back to number N (restarts the PC)
+#   snapshots delete N        delete one
+#   snapshots list
+#
+# The PC doesn't start any more? Boot menu > "Go back to an earlier state".
+# Only want one file back? It is in /.snapshots/N/snapshot/ (as root), just copy it.
+#
+# How it works: / is the Btrfs subvolume @, snapper keeps read-only copies in @snapshots (one before and one after every
+# pacman transaction, made by snap-pac; old ones are removed by themselves). Going back always happens during a start, before
+# / is in use (snapshots-restore.service in the initramfs, only with "snapshots.restore" on the kernel command line):
+#   1. keep the current state as a new snapshot, so going back can be undone too
+#   2. make a writable copy of the chosen snapshot and build its boot files: kernels are on /boot, outside the snapshots, and
+#      have to match the modules in them (and be signed again for Secure Boot)
+#   3. only when that worked, swap the copy with @
+# Logs, package cache, Docker, VM disks and the swap file are subvolumes of their own and stay as they are.
+set -euo pipefail
+TOP=/run/snapshots-top SYS=/run/snapshots-new
+c_warn=$'\e[1;33m' c_ok=$'\e[1;32m' c_err=$'\e[1;31m' c_off=$'\e[0m'
+info() { printf '%s==>%s %s\n' $'\e[1;34m' "$c_off" "$*"; }
+warn() { printf '%s==> WARNING:%s %s\n' "$c_warn" "$c_off" "$*" >&2; }
+die()  { printf '%s==> ERROR:%s %s\n' "$c_err" "$c_off" "$*" >&2; exit 1; }
+
+tag() { sed -n "s:.*<$2>\(.*\)</$2>.*:\1:p" "$1" 2>/dev/null | head -n1 | sed 's/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&apos;/'"'"'/g; s/&amp;/\&/g'; }
+numbers() { local d; for d in "$1"/[0-9]*/; do [[ -d ${d}snapshot && -f ${d}info.xml ]] && basename "$d"; done | sort -rn || true; }
+list() {    # list DIR: newest first. "post" ones are left out: nearly the same as the next "pre"
+    local n f when text type shown=0
+    for n in $(numbers "$1"); do
+        f=$1/$n/info.xml; type=$(tag "$f" type); [[ $type == post ]] && continue
+        when=$(date -d "$(tag "$f" date) UTC" '+%a %d %b %Y %H:%M' 2>/dev/null || tag "$f" date)
+        text=$(tag "$f" description); [[ $type == pre ]] && text="before: $text"
+        printf '  %5s   %s   %s\n' "$n" "$when" "${text:0:70}"
+        shown=$((shown + 1)); (( shown >= 20 )) && break
+    done
+    (( shown )) || echo "  (none yet: one is made before every update)"
+}
+
+# ---------------------------------------------------------------- going back (in the initramfs)
+boot_files() {    # runs inside the chosen system: put its own kernels on /boot, build + sign the boot images
+    set -e
+    local d k p img mark=/tmp/.boot-files kernels=()
+    touch "$mark"; sleep 1
+    for d in /usr/lib/modules/*/; do
+        [[ -f ${d}pkgbase && -f ${d}vmlinuz ]] || continue
+        k=$(<"${d}pkgbase"); p=/etc/mkinitcpio.d/$k.preset
+        [[ -f $p ]] || sed "s/%PKGBASE%/$k/g" /usr/share/mkinitcpio/hook.preset > "$p"
+        install -Dm644 "${d}vmlinuz" "/boot/vmlinuz-$k"
+        # the spare kernel last: it is the one this menu runs from
+        if [[ $k == linux-lts ]]; then kernels+=("$k"); else kernels=("$k" "${kernels[@]}"); fi
+    done
+    (( ${#kernels[@]} )) || { echo "no kernel in this snapshot"; return 1; }
+    for k in "${kernels[@]}"; do
+        echo "    $k"
+        mkinitcpio -p "$k" > "/tmp/mkinitcpio-$k.log" 2>&1 || true     # also "fails" over a missing optional module
+        img=$(. "/etc/mkinitcpio.d/$k.preset"; echo "${default_uki:-$default_image}")
+        [[ -s $img && $img -nt $mark ]] || { tail -n 15 "/tmp/mkinitcpio-$k.log"; return 1; }
+    done
+    sync
+}
+drop() {    # remove a system that isn't used any more; subvolumes somebody made inside it move to the current one
+    local dir=$1 p rel
+    [[ -d $dir ]] || return 0
+    while read -r p; do
+        [[ -n $p ]] || continue
+        rel=${p#"${dir##*/}/"}; [[ $rel != "$p" ]] || continue
+        [[ -d $TOP/@/$rel ]] && { rmdir "$TOP/@/$rel" 2>/dev/null || continue; }
+        mkdir -p "$(dirname "$TOP/@/$rel")"; mv -T "$dir/$rel" "$TOP/@/$rel" || true
+    done < <(btrfs subvolume list -o "$dir" | sed 's/^.* path //')
+    # not empty of subvolumes = not deleted by this; then it is kept under another name instead
+    btrfs subvolume delete "$dir" >/dev/null 2>&1 || mv -T "$dir" "$TOP/@kept-$(date +%Y%m%d-%H%M%S)"
+}
+undo_new() { umount -R "$SYS" 2>/dev/null || true; drop "$TOP/@new"; }
+go_back() {
+    local n=$1 dev=$2 cur=$TOP/@ new=$TOP/@new keep=$TOP/@boot-before m bdev d k p
+    [[ -d $TOP/@snapshots/$n/snapshot/usr ]] || { warn "there is no snapshot $n"; return 1; }
+    drop "$new"
+    info "Keeping the current state, so this can be undone"
+    m=$(numbers "$TOP/@snapshots" | head -n1); m=$((m + 1)); while [[ -e $TOP/@snapshots/$m ]]; do m=$((m + 1)); done
+    mkdir "$TOP/@snapshots/$m"
+    btrfs subvolume snapshot -r "$cur" "$TOP/@snapshots/$m/snapshot" >/dev/null || { rmdir "$TOP/@snapshots/$m"; warn "couldn't save the current state (disk full?)"; return 1; }
+    printf '<?xml version="1.0"?>\n<snapshot>\n  <type>single</type>\n  <num>%s</num>\n  <date>%s</date>\n  <description>state before going back to %s</description>\n  <cleanup>number</cleanup>\n</snapshot>\n' \
+        "$m" "$(date -u '+%Y-%m-%d %H:%M:%S')" "$n" > "$TOP/@snapshots/$m/info.xml"
+    btrfs subvolume snapshot "$TOP/@snapshots/$n/snapshot" "$new" >/dev/null || { warn "couldn't copy snapshot $n (disk full?)"; return 1; }
+    rm -f "$new/var/lib/pacman/db.lck"        # the snapshot was made while pacman was running
+    # what belongs to /boot and the TPM stays as it is now: signing key, signed options, which files get built
+    if [[ -d $cur/etc/secureboot ]]; then
+        rm -rf "$new/etc/secureboot"; cp -a "$cur/etc/secureboot" "$new/etc/"
+        mkdir -p "$new/etc/kernel"; cp -a "$cur"/etc/kernel/{cmdline*,uki.conf} "$new/etc/kernel/"
+        for p in "$new"/usr/lib/modules/*/pkgbase; do
+            [[ -f $p ]] || continue; k=$(<"$p")
+            [[ -f $cur/etc/mkinitcpio.d/$k.preset ]] && cp -a "$cur/etc/mkinitcpio.d/$k.preset" "$new/etc/mkinitcpio.d/"
+        done
+    fi
+    mkdir -p "$SYS"; mount -o subvol=@new,compress=zstd:1 "$dev" "$SYS" || { undo_new; warn "couldn't open the copy"; return 1; }
+    for d in dev proc sys; do mount --rbind "/$d" "$SYS/$d"; mount --make-rslave "$SYS/$d"; done
+    mount -t tmpfs tmpfs "$SYS/tmp"; mount -t tmpfs tmpfs "$SYS/run"; mkdir -p "$SYS/run/udev"; mount --bind /run/udev "$SYS/run/udev"
+    bdev=$(awk '$1 !~ /^#/ && $2 == "/boot" {print $1; exit}' "$SYS/etc/fstab"); bdev=${bdev/#UUID=//dev/disk/by-uuid/}
+    [[ -n $bdev ]] && mount -t vfat -o umask=0077 "$bdev" "$SYS/boot" || { undo_new; warn "couldn't open the boot partition"; return 1; }
+    info "Building the boot files that belong to it (a minute or two, don't turn the PC off)"
+    rm -rf "$keep"; mkdir "$keep"; cp -r "$SYS/boot/." "$keep/" || { undo_new; warn "couldn't copy the boot files"; return 1; }
+    if ! chroot "$SYS" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TERM=linux HOME=/root \
+            /bin/bash -c "$(declare -f boot_files); boot_files"; then
+        warn "that didn't work: putting the old boot files back"
+        cp -r "$keep/." "$SYS/boot/"; sync; undo_new; rm -rf "$keep"; return 1
+    fi
+    sync; umount -R "$SYS"
+    btrfs filesystem sync "$TOP"
+    mv --exchange -T "$new" "$cur" || { warn "couldn't switch over"; mkdir -p /run/b; mount -t vfat "$bdev" /run/b && cp -r "$keep/." /run/b/ && umount /run/b; drop "$new"; rm -rf "$keep"; return 1; }
+    btrfs filesystem sync "$TOP"
+    drop "$new"; rm -rf "$keep"; sync
+}
+restore_menu() {    # snapshots-restore.service
+    export PATH=/usr/lib/snapshots/bin:/usr/bin:/usr/sbin
+    local root dev n a w rc=0
+    echo 3 > /proc/sys/kernel/printk 2>/dev/null || true
+    kill -s RTMIN+21 1 2>/dev/null || true         # systemd's own [ OK ] lines would write over the menu
+    root=$(sed -n 's/^\(.* \)\?root=\([^ ]*\).*/\2/p' /proc/cmdline); dev=${root/#UUID=//dev/disk/by-uuid/}
+    for w in $(seq 60); do [[ -b $dev ]] && break; sleep 1; done
+    mkdir -p "$TOP"; mount -t btrfs -o subvolid=5 "$dev" "$TOP" || { warn "couldn't open $dev; starting normally"; sleep 5; return 0; }
+    export TZ=":$TOP/@/etc/localtime"; [[ -e $TOP/@/usr/share/zoneinfo ]] && export TZDIR=$TOP/@/usr/share/zoneinfo
+    [[ -L $TOP/@/etc/localtime ]] && { TZ=$(readlink "$TOP/@/etc/localtime"); TZ=${TZ##*/zoneinfo/}; }
+    printf '\e[2J\e[H\n'
+    if [[ -s $TOP/@snapshots/.go-back ]]; then      # chosen and confirmed on the running system
+        n=$(<"$TOP/@snapshots/.go-back"); rm -f "$TOP/@snapshots/.go-back"; btrfs filesystem sync "$TOP"
+        info "Going back to snapshot $n"
+        [[ $n =~ ^[0-9]+$ ]] && go_back "$n" "$dev" || rc=1
+    else
+        while :; do
+            printf '  Go back to an earlier state of the system. Your files in /home are not touched.\n\n'
+            list "$TOP/@snapshots"
+            printf '\n'; read -rp "  Number to go back to (Enter = change nothing, start normally): " n || n=""
+            [[ -n $n ]] || { umount "$TOP"; return 0; }
+            [[ $n =~ ^[0-9]+$ && -d $TOP/@snapshots/$n/snapshot ]] || { printf '\n  There is no number "%s".\n\n' "$n"; continue; }
+            read -rp "  Go back to $n? Programs and system settings changed since then are undone. y/n: " a || a=n
+            [[ ${a,,} == y* ]] && break; echo
+        done
+        echo; go_back "$n" "$dev" || rc=1
+    fi
+    umount "$TOP" 2>/dev/null || umount -l "$TOP"; sync
+    if (( rc )); then
+        warn "Nothing was changed: the system is as it was."
+        read -rp "  Press Enter to start it. " a || sleep 20; return 0
+    fi
+    printf '\n%s  Done.%s The PC restarts now.\n' "$c_ok" "$c_off"; sleep 4
+    systemctl reboot --force || { echo 1 > /proc/sys/kernel/sysrq; echo b > /proc/sysrq-trigger; }
+    sleep 60
+}
+
+# ---------------------------------------------------------------- on the running system
+[[ ${1:-} == restore-menu ]] && { restore_menu; exit; }
+case ${1:-} in -h|--help|help) sed -n '2,/^#$/p;/^# The PC/,/^#$/p' "$0" | sed 's/^# \?//'; exit ;; esac
+[[ $EUID -eq 0 ]] || exec sudo "$0" "$@"
+[[ $(findmnt -nro FSTYPE /) == btrfs && -d /.snapshots ]] || die "this system has no snapshots (/ isn't on Btrfs)"
+entry() { local f; for f in /boot/EFI/Linux/*-restore.efi /boot/loader/entries/*-restore.conf; do [[ -f $f ]] && { basename "$f"; return; }; done; return 1; }
+back() {
+    local n=$1 a e
+    [[ $n =~ ^[0-9]+$ && -d /.snapshots/$n/snapshot ]] || die "there is no snapshot $n"
+    e=$(entry) || die "the boot menu entry for going back is missing"
+    printf '\n  Going back to %s:\n' "$n"
+    echo "  - programs and system settings changed since then are undone; your files in /home stay as they are"
+    echo "  - the current state is kept as a new snapshot, so you can undo this"
+    echo "  - the PC restarts twice and needs a few minutes. Save your work first; plug in a laptop."
+    echo
+    read -rp "  Restart and go back to $n? y/n: " a; [[ ${a,,} == y* ]] || { echo "  Nothing was changed."; return; }
+    echo "$n" > /.snapshots/.go-back
+    bootctl set-oneshot "$e" || { rm -f /.snapshots/.go-back; die "couldn't tell the boot menu; restart and pick \"Go back to an earlier state\" there"; }
+    sync; systemctl reboot
+}
+case ${1:-} in
+    list) list /.snapshots ;;
+    save) snapper create --cleanup-algorithm number --description "${2:-made by hand}" && echo "Saved." ;;
+    back) back "${2:?which number? see: snapshots list}" ;;
+    delete) snapper delete "${2:?which number? see: snapshots list}" && echo "Deleted." ;;
+    "") printf '\n  Earlier states of the system (your files in /home are not part of them):\n\n'
+        list /.snapshots; echo
+        read -rp "  Number to go back to, s = save the current state now, Enter = close: " n
+        case $n in "") ;; s|S) read -rp "  A name for it: " t; snapper create --cleanup-algorithm number --description "${t:-made by hand}"; echo "  Saved." ;; *) back "$n" ;; esac ;;
+    *) die "unknown command $1 (snapshots --help)" ;;
+esac

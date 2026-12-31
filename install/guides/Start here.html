@@ -52,6 +52,7 @@
 <table>
 <tr><td>No internet</td><td>Network icon in the bar, or <code>nmtui</code> in a terminal ("Activate a connection"). <code>ping archlinux.org</code> tests it.</td></tr>
 <tr><td>It won't start after an update</td><td>In the menu at power-on, pick the entry with <b>lts</b>: the spare, older kernel.</td></tr>
+<tr><td>That doesn't help, or an update broke something</td><td>In the same menu: <b>Go back to an earlier state</b>. Your files stay as they are. On a running system: launcher, scripts, <b>Snapshots</b>.</td></tr>
 <tr><td>The screen is stuck</td><td><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>F3</kbd> opens a text login. <code>systemctl reboot</code> restarts.</td></tr>
 <tr><td>A program misbehaves</td><td>Start it from a terminal by its name and read what it prints.</td></tr>
 <tr><td>What failed?</td><td><code>systemctl --failed</code> and <code>journalctl -b -p err</code> (errors since the start).</td></tr>

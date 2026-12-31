@@ -17,13 +17,17 @@ pywal colors that follow your wallpaper, and a one-shot installer.
    ```
 3. Answer the questions (disk, root size, user, timezone). The installer:
    - **erases the chosen disk** and creates EFI (1 GiB) + root (default 64 GiB, plus a swap file: asks the size) + a
-     separate **/home** on the rest, or installs into a disk's **free space** next to Windows
+     separate **/home** on the rest, or [installs Arch again and keeps your files](#install-again-and-keep-your-files), or installs into a disk's **free space** next to Windows
      or another Linux (see [Dual boot](#dual-boot-next-to-windows-or-another-linux))
    - installs niri, Umbriel or both (default; answers file `DESKTOPS=both|niri|umbriel`)
    - installs the desktop (~5.5 GB) and the optional apps you pick (~11 GB if all): all, none, or
      by number from a list (office, creative, gaming, VMs, Docker, emulators, mic cleanup, Lossless Scaling…)
+   - with the office apps: Obsidian opens a ready vault in `~/Documents/Notes` with a Home page, topics and plugins (Omnisearch,
+     Homepage; [details](install/obsidian/README.md)). It asks once whether to trust it. Existing notes are left alone
    - puts help for use **without internet** on the PC: a *Start here* page and a few free Linux books in `~/Documents/Guides`,
      short examples for commands (`tldr tar`), and the whole Arch Wiki (launcher, scripts, **Arch Wiki**)
+   - **snapshots** (default yes): the system's state is saved before every update, and
+     [you can go back](#snapshots-go-back-after-a-bad-update) from the boot menu
    - optional **disk encryption** (LUKS2 on / and /home): asks for a disk password at every start, or unlocks by
      itself once Secure Boot is on (see below). Shows a recovery key at the end and leaves it in `~/DISK-ENCRYPTION.txt`
    - optional **Secure Boot** support, see [below](#secure-boot-and-disk-encryption)
@@ -90,6 +94,37 @@ With the streaming group (Sunshine) picked, the installer asks two more question
 
 Set a Sunshine username and password and pair your device once at the PC first.
 (Answers file: `WOL=yes`, `AUTOLOGIN=ondemand` with `SSH=yes`, or `AUTOLOGIN=yes`.)
+
+### Snapshots: go back after a bad update
+
+Before and after every install, update or removal of packages, the system saves its state (Btrfs + snapper + snap-pac).
+
+- **The PC doesn't start, or something broke:** in the boot menu pick **Go back to an earlier state**, type the number of a
+  snapshot, done. It works with encryption and Secure Boot too. The spare **LTS kernel** in the same menu is often enough.
+- **On the running system:** launcher, scripts, **Snapshots**, or `snapshots` in a terminal (`snapshots save "text"` makes one).
+- Your files in `/home` are never part of it and never change. So this is **no backup** of your files: make those yourself.
+- Going back can be undone: the state before it is kept as a snapshot.
+- Programs, settings in `/etc` and system passwords go back. Logs, Docker data, VM disks and the package cache stay as they are.
+- It keeps the last 20 (about 10 updates), fewer when less than 20% of root is free. Settings: `/etc/snapper/configs/root`.
+- One file only: copy it out of `/.snapshots/NUMBER/snapshot/` as root.
+
+Answer no (`SNAPSHOTS=no`) to get ext4 without snapshots. `/home` is ext4 either way.
+
+### Install again and keep your files
+
+When the installer finds a system it installed before on the disk, it offers **3) Install Arch again and keep your files**.
+Only the old system is erased and set up fresh; `/home` stays, also next to Windows or Debian, also when it is encrypted
+(you need the disk password or the recovery key).
+
+- It lists what stays and what goes, including folders **outside /home** that look like yours (`/srv`, VM disks, Docker volumes).
+- You can keep your desktop settings, or start with fresh ones; the old ones are then saved.
+- `~/old-system-DATE` gets the old system's `/etc` and its list of programs. Wi-Fi networks carry over.
+- Before anything is erased it checks that `/home` opens, is healthy and has room. While the old system is erased, `/home` is
+  write-protected, the partition table isn't touched, and at the end it checks that every file is still there.
+- **Still make a backup first.** Nothing protects against a failing disk.
+- Choose the same username, or your files belong to somebody else.
+
+Unattended: `INSTALL_MODE=home`. How it works: comments at the top of [`keep-home.sh`](install/keep-home.sh).
 
 ### Secure Boot and disk encryption
 
@@ -160,7 +195,15 @@ alone. At every start a menu offers **Arch Linux (hostname)** (default, after 5 
 With Windows on the disk the hardware clock is kept in local time like Windows does, so both
 show the right time (two Linux systems both use UTC).
 
-If the PC boots straight into the other system (after a Windows update or a firmware reset), choose
+**With encryption and Secure Boot next to another Linux:** only Arch's own partitions are encrypted. The other system can't
+get the TPM to open them; with the disk password it can (`sudo cryptsetup open PARTITION arch-home`, then mount it). Start the
+other system once before turning Secure Boot on: its boot loader can raise a firmware security level, and Arch then asks for
+the disk password again. If that happens later: type it, then `sudo secure-boot tpm`; it stays fixed.
+
+Use a separate home folder per system: two versions of the same program sharing one set of settings break each other.
+Share files instead (Syncthing, or open the other system's partition in the file manager).
+
+If the PC boots straight into the other system (after a Windows update, a GRUB update in Debian or Ubuntu, or a firmware reset), choose
 **Linux Boot Manager** (or **Arch Linux (shim)**, with Secure Boot support) in the PC's boot menu (often F12 / F11 / Esc at power-on) or move it to
 the top of the BIOS boot order.
 

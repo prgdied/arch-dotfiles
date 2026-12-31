@@ -21,9 +21,8 @@ audacity
 ## chat: Chat (Discord)
 discord
 
-## utilities: Utilities (Syncthing, Flatpak, Timeshift, GParted, LocalSend…)
+## utilities: Utilities (Syncthing, Timeshift, GParted, LocalSend…)
 syncthing
-flatpak
 timeshift
 gparted
 7zip

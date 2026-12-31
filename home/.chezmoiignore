@@ -53,3 +53,8 @@ vps/
 scripts/sunshine-prep.sh
 scripts/rofi/Rotate Desktop
 {{ end }}
+
+# Snapshots menu: only where the installer set them up
+{{ if not (lookPath "snapshots") }}
+scripts/rofi/Snapshots
+{{ end }}

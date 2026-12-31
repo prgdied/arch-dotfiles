@@ -28,7 +28,7 @@ efivar() { od -An -tu1 -j4 -N1 "/sys/firmware/efi/efivars/$1" 2>/dev/null | tr -
 sb_on()  { [[ $(efivar SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c) == 1 ]]; }
 trusted() { local o; o=$(mokutil --test-key "$D/mok.cer" 2>/dev/null || true); [[ $o == *"already enrolled"* ]]; }   # exits 1 when it is
 luks_dev() {   # the partition under / when it is encrypted
-    local m; m=$(findmnt -nro SOURCE /); [[ $m == /dev/mapper/* ]] || return 0
+    local m; m=$(findmnt -nvro SOURCE /); [[ $m == /dev/mapper/* ]] || return 0
     cryptsetup status "${m##*/}" 2>/dev/null | awk '$1=="device:" {print $2}'
 }
 has_tpm_slot() { local o; o=$(cryptsetup luksDump "$1" 2>/dev/null || true); [[ $o == *systemd-tpm2* ]]; }
@@ -56,6 +56,16 @@ presets() {    # every kernel gets a signed UKI instead of separate files; sets 
         grep -q '^default_uki=' "$p" || die "couldn't change $p"
         changed+=("$k")
     done
+    # "Go back to an earlier state" (snapshots): the spare kernel once more, with its own signed options
+    p=/etc/mkinitcpio.d/linux-lts.preset
+    if [[ -f $p ]] && grep -qE '^HOOKS=.* snapshots' /etc/mkinitcpio.conf; then
+        sed 's/ quiet\b//; s/$/ snapshots.restore/' /etc/kernel/cmdline > /etc/kernel/cmdline-restore
+        printf '%s\n' 'NAME="Go back to an earlier state"' 'PRETTY_NAME="Go back to an earlier state"' 'ID=zz-restore' > /etc/kernel/os-release-restore
+        grep -q '^restore_uki=' "$p" && return
+        sed -i "s/^PRESETS=(\(.*\))/PRESETS=(\1 'restore')/" "$p"
+        printf '%s\n' "restore_uki=\"/boot/EFI/Linux/$id-restore.efi\"" \
+            'restore_options="--cmdline /etc/kernel/cmdline-restore --osrelease /etc/kernel/os-release-restore"' >> "$p"
+    fi
 }
 
 put() {    # put FILE DEST: never leaves a half-written boot file
@@ -134,7 +144,7 @@ setup() {
             info "Type the disk password (once, so the TPM can be set up after Secure Boot is on)"
             cryptsetup luksAddKey "$dev" "$key" || { rm -f "$key"; die "the disk password wasn't accepted, nothing was changed"; }
         fi
-        uuid=$(cryptsetup luksUUID "$dev"); hash=$(vk_hash "$dev" "$(basename "$(findmnt -nro SOURCE /)")" "$key") || die "couldn't read the disk's key"
+        uuid=$(cryptsetup luksUUID "$dev"); hash=$(vk_hash "$dev" "$(basename "$(findmnt -nvro SOURCE /)")" "$key") || die "couldn't read the disk's key"
         opts=$(grep -oE "rd\.luks\.options=$uuid=[^ ]*" <<<"$cmdline" | head -n1 | cut -d= -f3- || true)
         opts=$(tr , '\n' <<<"$opts" | grep -vE '^(tpm2-device|fixate-volume-key)=|^$' | paste -sd,)
         [[ -e /sys/class/tpm/tpm0 ]] && opts+="${opts:+,}tpm2-device=auto"
@@ -162,7 +172,7 @@ setup() {
     # the menu now shows the signed files (systemd-boot finds them by itself). The unsigned entries go: with Secure Boot on
     # they can't start. Kept for looking back: $D/entries
     install -d "$D/entries"
-    for f in /boot/loader/entries/"$id".conf /boot/loader/entries/"$id"-{fallback,surface,lts}.conf; do [[ -f $f ]] && mv "$f" "$D/entries/"; done
+    for f in /boot/loader/entries/"$id".conf /boot/loader/entries/"$id"-{fallback,surface,lts,restore}.conf; do [[ -f $f ]] && mv "$f" "$D/entries/"; done
     local def=linux; [[ -f /boot/EFI/Linux/$id-linux-surface.efi ]] && def=linux-surface
     cp "$esp/loader/loader.conf" "$D/loader.conf.before"
     sed -i "s/^default .*/default  $id-$def.efi/; s/^editor .*/editor   no/" "$esp/loader/loader.conf"

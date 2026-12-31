@@ -59,7 +59,7 @@ download() {  # fetch URLs (stdin) into $REPO: copy file:// from the local cache
 # ---------------------------------------------------------------- official packages
 info "Resolving official packages"
 {
-    resolve $(pk "$PKG/base.txt" "$PKG"/desktop{,-niri,-umbriel}.txt "$PKG/apps.txt")
+    resolve $(pk "$PKG/base.txt" "$PKG"/desktop{,-niri,-umbriel}.txt "$PKG/snapshots.txt" "$PKG/apps.txt")
     for h in "${HW[@]}"; do resolve "$h"; done   # one at a time: variants may conflict with each other
 } > "$WORK/urls"
 info "$(sort -u "$WORK/urls" | wc -l) packages, downloading new ones"

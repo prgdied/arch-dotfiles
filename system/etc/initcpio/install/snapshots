@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# "Go back to an earlier state" in the boot menu: /usr/local/bin/snapshots, inside the initramfs
+build() {
+    local b
+    add_module btrfs; add_module vfat; add_module nls_cp437; add_module nls_ascii; add_module nls_iso8859-1
+    # the real tools, next to busybox's shorter versions
+    for b in btrfs date mv cp rm mkdir rmdir mount umount chroot sed sort awk head tail touch sleep sync readlink dirname basename seq env; do
+        add_binary "$(type -P "$b")" "/usr/lib/snapshots/bin/$b"
+    done
+    add_binary bash
+    add_file /usr/local/bin/snapshots /usr/bin/snapshots 755
+    add_systemd_unit snapshots-restore.service
+    add_symlink /usr/lib/systemd/system/initrd.target.wants/snapshots-restore.service ../snapshots-restore.service
+}
+help() { echo "Adds the menu that goes back to an earlier Btrfs snapshot (kernel option: snapshots.restore)."; }

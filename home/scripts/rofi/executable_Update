@@ -6,6 +6,17 @@ fi
 
 echo "===== Updating ====="
 
+if command -v pacman >/dev/null; then       # Arch says there when an update needs something done by hand
+    news=$("$(dirname "$(realpath "$0")")/lib/arch-news"); rc=$?
+    if [[ -n $news ]]; then
+        printf 'Arch news since your last update:\n\n%s\n\n' "$news"
+        if (( rc == 3 )); then
+            read -rp "The marked one may need something done by hand. Update now? [y/N] " a
+            [[ ${a,,} == y* ]] || exit 0
+        fi
+    fi
+fi
+
 if   command -v pacman  >/dev/null; then sudo pacman -Syu
 elif command -v apt     >/dev/null; then sudo apt update && sudo apt full-upgrade
 elif command -v dnf     >/dev/null; then sudo dnf upgrade
@@ -13,6 +24,12 @@ elif command -v zypper  >/dev/null; then . /etc/os-release
      if [[ $ID == *tumbleweed* ]]; then sudo zypper dup; else sudo zypper up; fi
 elif command -v brew    >/dev/null; then brew upgrade
 else echo "No package manager I know (pacman, apt, dnf, zypper, brew)."; fi
+
+# settings in /etc that you changed and that also changed in the update: pacman leaves the new version next to yours
+if command -v pacdiff >/dev/null; then
+    new=$(pacdiff --output 2>/dev/null)
+    [[ -n $new ]] && printf '\nNew versions of settings files you changed (compare and merge: sudo DIFFPROG="nvim -d" pacdiff):\n%s\n' "$new"
+fi
 
 # AUR packages (pacman never touches them)
 if command -v yay >/dev/null; then

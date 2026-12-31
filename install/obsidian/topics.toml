@@ -1,0 +1,16 @@
+# The placeholder groups of the starter vault, meant to be renamed on Home (... menu). After a change: install/obsidian/update.sh
+# style = the color of the box, see home.css
+["Group 1"]
+style = "box1"
+topics = ["Topic 1", "Topic 2"]
+tables = true
+
+["Group 2"]
+style = "box2"
+topics = ["Topic 3", "Topic 4"]
+tables = true
+
+["Group 3"]
+style = "box3"
+topics = ["Topic 5", "Topic 6"]
+tables = true

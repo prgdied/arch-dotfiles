@@ -1,0 +1,5 @@
+# Only with SNAPSHOTS=yes (the default): / on Btrfs, a snapshot before and after every pacman transaction.
+# "Go back to an earlier state": system/usr/local/bin/snapshots
+btrfs-progs
+snapper
+snap-pac

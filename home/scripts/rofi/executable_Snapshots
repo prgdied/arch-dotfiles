@@ -1,0 +1,9 @@
+#!/bin/bash
+# Go back to how the system was before an update (your files in /home are not touched): /usr/local/bin/snapshots
+if [[ -z ${IN_WINDOW:-} && ! ( -t 0 && -t 1 ) ]]; then
+    exec "$(dirname "$(realpath "$0")")/lib/open-window" -e shell "Snapshots" "$0" "$@"
+fi
+if ! command -v snapshots >/dev/null || [[ $(findmnt -no FSTYPE /) != btrfs ]]; then
+    echo "This system has no snapshots: / isn't on Btrfs (the installer sets that up)."; exit 1
+fi
+snapshots "$@"

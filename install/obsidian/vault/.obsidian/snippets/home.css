@@ -1,0 +1,86 @@
+/* Home page (cssclasses: home) and the "New note" button on the topic pages.
+   Turn off or edit under Settings > Appearance > CSS snippets. */
+
+/* the + of a list gets a name; the lists on Home have no toolbar, a note made there would have no topic */
+.bases-toolbar-new-item-menu .text-button-label { display: none; }
+.bases-toolbar-new-item-menu .text-icon-button::after { content: "New note"; margin-left: 4px; }
+.home .bases-toolbar, .home .bases-header, .home .bases-thead, .home .multi-select-pill-remove-button { display: none; }
+
+.home { --file-line-width: 1100px; --metadata-display-reading: none; --metadata-display-editing: none; }
+.home .inline-title, .home .copy-code-button, .home .code-block-flair, .home .edit-block-button { display: none !important; }
+
+/* top row: art, Recent, Not sorted yet. Below: a box per category, in the same columns. Narrow window: fewer columns */
+.home .callout:is([data-callout="home-top"], [data-callout="home-cards"]) { background: none; border: none; padding: 0; margin: 0 0 1rem; mix-blend-mode: normal; }
+.home .callout:is([data-callout="home-top"], [data-callout="home-cards"]) > .callout-title { display: none; }
+.home .callout:is([data-callout="home-top"], [data-callout="home-cards"]) > .callout-content {
+    display: grid; gap: 1rem; padding: 0; margin: 0; background: none; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.home .callout[data-callout="home-top"] > .callout-content > .is-collapsed { align-self: start; }
+/* both lists closed: the art across the whole row, the two titles below it */
+.home .callout[data-callout="home-top"] > .callout-content:has(> .is-collapsed ~ .is-collapsed) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home .callout[data-callout="home-top"] > .callout-content:has(> .is-collapsed ~ .is-collapsed) > pre { grid-column: 1 / -1; }
+.markdown-preview-view.home .markdown-preview-sizer { container-type: inline-size; }
+@container (max-width: 640px) {
+    .home .callout:is([data-callout="home-top"], [data-callout="home-cards"]) > .callout-content { grid-template-columns: minmax(0, 1fr); }
+    .home pre > code.language-text { font-size: 8px !important; }
+}
+
+/* text art: the ```text block at the top of Home. Paste any other braille or ASCII art in its place; font-size is its size.
+   Home Dots: a font with only the braille dots, made by tools/obsidian/dot-font.py */
+@font-face { font-family: "Home Dots"; src: url("data:font/woff2;base64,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") format("woff2"); unicode-range: U+2800-28FF; }
+.home .callout pre:has(> code.language-text) { margin: 0 !important; padding: 12px !important; overflow: hidden; display: flex; justify-content: center; align-items: center;
+    border: 1px solid transparent !important; background: none !important; }
+.home pre > code.language-text { padding: 0; white-space: pre; background: none; color: var(--text-muted); font-family: "Home Dots", var(--font-monospace);
+    font-size: min(8.5px, calc((100cqw / 3 - 42px) / 32.5)); line-height: 1; font-variant-ligatures: none; }
+
+/* boxes */
+.home .callout .callout { margin: 0; padding: 12px 16px; border: 1px solid var(--background-modifier-border); border-radius: 5px; background: var(--background-secondary); }
+.home .callout .callout-icon { display: none; }
+.home .callout .callout .callout-content { padding: 0; margin: 0; }
+.home .callout { --callout-color: 150, 150, 150; }
+.home .callout:is([data-callout="box1"], [data-callout="life"]) { --callout-color: 245, 165, 36; }
+.home .callout:is([data-callout="box2"], [data-callout="work"]) { --callout-color: 229, 101, 155; }
+.home .callout:is([data-callout="box3"], [data-callout="computers"]) { --callout-color: 45, 212, 191; }
+.home .callout[data-callout="box4"] { --callout-color: 96, 165, 250; }
+.home .callout[data-callout="box5"] { --callout-color: 163, 190, 90; }
+.home .callout[data-callout="box6"] { --callout-color: 180, 142, 230; }
+.home .callout .callout-title { padding: 0 0 4px; }
+.home .callout.is-collapsed .callout-title { padding: 0; }
+.home .callout .callout-title-inner { flex: 1; display: flex; align-items: center; }
+.home .callout .callout-title-inner > a.internal-link { margin-right: auto; }
+.home .callout .callout-title a { color: rgb(var(--callout-color)); text-decoration: none; }
+.home a.external-link { background-image: none; padding-inline-end: 0; text-decoration: none; color: var(--text-faint); }
+.home a.external-link:hover { color: rgb(var(--callout-color)); }
+.home .callout .callout-title-inner a.external-link { padding: 0 10px; }
+.home .callout .callout p { margin: 6px 0 0; font-size: var(--font-ui-small); }
+
+/* the lists in the boxes: no table lines, name on the left, + or topics on the right */
+.home .callout .block-language-base, .home .callout .bases-embed, .home .callout .bases-view { margin: 0 !important; padding: 0 !important; border: none !important; outline: none !important; box-shadow: none !important; background: none !important; }
+.home .bases-table-container, .home .bases-tbody, .home .bases-tr, .home .bases-td, .home .bases-table-cell { border: none !important; background: none !important; box-shadow: none !important; }
+.home .bases-tr { width: 100% !important; display: flex; border-radius: 2px; }
+.home .bases-tr:hover { background: var(--background-modifier-hover) !important; }
+.home .bases-td { position: static !important; width: auto !important; }
+.home .bases-td:first-child { flex: 1; min-width: 0; }
+.home .bases-view .internal-link { color: var(--text-normal); text-decoration: none; }
+.home .bases-td:not(:first-child), .home .bases-td:not(:first-child) .internal-link { color: var(--text-faint); }
+.home .bases-table-container, .home .bases-table, .home .bases-tbody { width: 100% !important; min-width: 0 !important; }
+.home .bases-tr { inset-inline: 0 !important; }
+.home .bases-td:not(:first-child) { flex: 0 1 auto; max-width: 45%; }
+.home .bases-td .bases-table-cell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home .bases-td:not(:first-child) .bases-table-cell { width: auto; }
+
+/* corners as in the desktop's quickshell panels: 5px boxes, 2px inside them */
+
+/* group boxes (plugin Home boxes): ten topics high (30px each, ROWS in the plugin), the rest behind "Show all"; the ... menu */
+.home .callout[data-callout="home-cards"] > .callout-content { align-items: start; }
+.home .callout.is-short .block-language-base { height: 300px; overflow: hidden; }
+.home .callout[data-callout="home-cards"] .callout p:last-child { display: flex; justify-content: space-between; }
+.home .home-more { color: var(--text-faint); text-decoration: none; }
+.home .home-more:hover { color: rgb(var(--callout-color)); }
+.home .callout .callout-title a.home-menu { display: flex; order: 1; padding: 2px 4px; color: var(--text-faint); opacity: 0; }
+.home .callout:hover > .callout-title a.home-menu, .is-mobile .home a.home-menu { opacity: 1; }
+.home .callout .callout-title a.home-menu:hover { color: rgb(var(--callout-color)); }
+.home .callout .callout-title-inner > a.external-link { order: 2; }
+.home a.home-menu svg { width: 16px; height: 16px; }
+.home button.home-add { grid-column: 1 / -1; width: 100%; height: 34px; padding: 0; border: 1px dashed var(--background-modifier-border); border-radius: 5px; background: none; box-shadow: none; color: var(--text-faint); cursor: pointer; }
+.home button.home-add:hover { background: var(--background-secondary); color: var(--text-normal); }
+.home button.home-add svg { width: 16px; height: 16px; }

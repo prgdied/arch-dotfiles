@@ -6,6 +6,8 @@
 #     bash install.sh answers.conf    # unattended (see answers.example.conf)
 #
 # Layout: GPT, 1 GiB EFI (/boot), ext4 root, ext4 /home on the rest of the disk.
+# With SNAPSHOTS=yes (default) root is Btrfs instead, with snapshots (system/usr/local/bin/snapshots).
+# INSTALL_MODE=home: reinstall the system of an earlier install by this script, /home stays (see "keep /home" below).
 # Or (INSTALL_MODE=free, offered when a GPT disk has 30+ GiB unallocated) into the free space only,
 # next to Windows or another OS: existing partitions are never touched; with an existing EFI
 # partition (Windows' is often 100 MB) a 1 GiB XBOOTLDR partition holds the kernels and the EFI
@@ -187,6 +189,25 @@ if (( free_gib < 30 )) && [[ $hibernated == no && $(blkid -o value -s PTTYPE "$D
         if (( room >= 30 && room > shrink_max )); then SHRINK_PART=$p shrink_max=$room; fi
     done < <(lsblk -lnpo NAME,FSTYPE "$DISK")
 fi
+# ---- keep /home: an earlier install by this script on this disk = partitions named boot, root, home (with the right
+# types) directly after each other. Anything else, or more than one of them, isn't offered.
+old_boot="" old_root="" old_home="" old_found=0
+umount -R "$MNT" 2>/dev/null || true; for m in home root old-home old-root; do cryptsetup close "$m" 2>/dev/null || true; done   # an earlier run
+p2="" k2="" p1="" k1=""
+while read -r p k; do
+    if [[ $k == 933ac7e1-2eb4-4f13-b844-0e14e2aef915/home && $k1 == 4f68bce3-e8cd-4db1-96e7-fbcaf984b709/root \
+          && ( $k2 == "$ESP_GUID/EFI" || ( $k2 == bc13c2ff-59e6-4262-a352-b275fd6f7172/arch-boot && -n $existing_esp ) ) ]]; then
+        old_found=$((old_found + 1))
+        case "$(blkid -o value -s TYPE "$p" 2>/dev/null)/$(blkid -o value -s LABEL "$p" 2>/dev/null)" in
+            ext4/home|crypto_LUKS/home-crypt)
+                (( $(blockdev --getsize64 "$p1") >= 20 * 1024**3 && $(blockdev --getsize64 "$p2") >= 900 * 1024**2 )) \
+                    && old_boot=$p2 old_root=$p1 old_home=$p ;;
+        esac
+    fi
+    p2=$p1 k2=$k1 p1=$p k1=$k
+done < <(lsblk -lnpo START,NAME,PARTTYPE,PARTLABEL "$DISK" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1, $2, tolower($3) "/" $4}' | sort -n | cut -d' ' -f2-)
+(( old_found == 1 )) || old_home=""
+
 if [[ -z ${INSTALL_MODE:-} ]]; then
     INSTALL_MODE=wipe
     if [[ $(lsblk -lno TYPE "$DISK" | grep -c part) -gt 0 && ${ASSUME_YES:-no} != yes ]]; then
@@ -204,8 +225,13 @@ if [[ -z ${INSTALL_MODE:-} ]]; then
             choices=12
             printf '    2) Keep all of it: shrink %s to make room, and install next to it (you pick how much)\n' "${SHRINK_PART#/dev/}"
         fi
+        if [[ -n $old_home ]]; then
+            choices+=3
+            printf '    3) Install Arch again and keep your files: only the system (%s) is erased, /home (%s) stays\n' "${old_root#/dev/}" "${old_home#/dev/}"
+        fi
         printf '    q) Stop here, change nothing\n\n'
-        if [[ $choices == 1 ]]; then
+        pick="${choices:0:1}$(sed 's/./, &/g' <<<"${choices:1}") or q"
+        if [[ $choices != *2* && -z $old_home ]]; then
             printf '  Want to keep a system that is on it? Then stop here and make 30+ GiB of unallocated space first:\n'
             if [[ $hibernated == yes ]]; then
                 printf '  - The Linux on it is hibernated: start it and shut it down properly, then come back.\n'
@@ -214,11 +240,11 @@ if [[ -z ${INSTALL_MODE:-} ]]; then
             printf '  - Linux that is encrypted, on LVM or btrfs, or too full: with GParted from a live USB.\n'
             printf '  - A disk with an old MBR partition table (made for BIOS, not UEFI) can only be erased.\n\n'
         fi
-        ask_until mode_n "Which one? $([[ $choices == 12 ]] && echo '1, 2' || echo 1) or q" "" \
-            '[[ $REPLY == q || ( $REPLY =~ ^[12]$ && $choices == *$REPLY* ) ]]' "type $([[ $choices == 12 ]] && echo '1, 2' || echo 1) or q"
+        ask_until mode_n "Which one? $pick" "" '[[ $REPLY == q || ( $REPLY =~ ^[123]$ && $choices == *$REPLY* ) ]]' "type $pick"
         case $mode_n in
             q) die "stopped, nothing was changed." ;;
             2) (( free_gib >= 30 )) && INSTALL_MODE=free || INSTALL_MODE=shrink ;;
+            3) INSTALL_MODE=home ;;
         esac
     fi
 fi
@@ -234,9 +260,18 @@ case $INSTALL_MODE in
           ask_until SHRINK_GIB "How many GiB for Arch?" "$def_shrink" '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY >= 30 && REPLY <= shrink_max ))' \
               "enter a number of GiB from 30 to ${shrink_max}"
           INSTALL_MODE=free free_gib=$SHRINK_GIB ;;
-    *)    die "INSTALL_MODE must be wipe, free or shrink (got: $INSTALL_MODE)" ;;
+    home) [[ -n $old_home ]] || die "INSTALL_MODE=home: no earlier install by this installer on $DISK (or more than one), nothing was changed."
+          SHRINK_PART="" ;;
+    *)    die "INSTALL_MODE must be wipe, free, shrink or home (got: $INSTALL_MODE)" ;;
 esac
-if [[ $INSTALL_MODE == free ]]; then
+KEEP_HOME=no
+if [[ $INSTALL_MODE == home ]]; then
+    KEEP_HOME=yes
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/keep-home.sh"
+    keep_home_look          # opens the old partitions read-only; sets INSTALL_MODE (wipe | free) for the boot files
+fi
+if [[ $INSTALL_MODE == free && $KEEP_HOME == no ]]; then
     printf '\n  %sInstalling next to another system: please read%s\n\n' "${c_warn:-}" "${c_off:-}"
     if [[ -n $SHRINK_PART ]]; then
         cat <<EOF
@@ -285,6 +320,15 @@ EOF
     # boot partition: a 1 GiB XBOOTLDR next to an existing (often small) EFI partition, else a new EFI one
     [[ -n $existing_esp ]] && boot_kind=xbootldr || boot_kind=esp
 fi
+if [[ $KEEP_HOME == yes ]]; then
+    # the partitions stay exactly as they are; only the swap file's share of root can be chosen
+    root_gib=$(( $(blockdev --getsize64 "$old_root") / 1024**3 ))
+    def_swap=$(( root_gib / 8 )); (( def_swap > 8 )) && def_swap=8; max_swap=$(( root_gib - 20 )); (( def_swap > max_swap )) && def_swap=$max_swap
+    ask_until SWAP_SIZE "Size of swap in GiB (a file inside root, ${root_gib} GiB)" "$def_swap" '[[ $REPLY =~ ^[0-9]+$ ]] && (( REPLY <= max_swap ))' \
+        "enter a number of GiB from 0 (none) to ${max_swap}"
+    SWAP_SIZE=$(( 10#$SWAP_SIZE )) ROOT_SIZE=$(( root_gib - SWAP_SIZE )) HOME_SIZE=rest
+    left=$(( $(blockdev --getsize64 "$old_home") / 1024**3 ))
+else
 space_gib=$disk_gib; where="$DISK (${disk_gib} GiB)"
 [[ $INSTALL_MODE == free ]] && { space_gib=$free_gib; where="the free space on $DISK (${free_gib} GiB)"; }
 cat <<EOF
@@ -295,11 +339,12 @@ cat <<EOF
                     Arch + programs      your files: documents,
                     + settings           downloads, games, ...
 
-  root : a full install uses ~12 GiB; the default leaves room for more programs.
+  root : a full install uses ~12 GiB; the default leaves room for more programs. About 0.4 GiB of it is
+         the spare kernel (LTS), which you can pick in the boot menu if an update breaks the normal one.
   swap : a file inside root (added to its size), for when memory runs out.
   home : press Enter to give it everything that is left.
-  Separate, so a full /home can't stop the system. This installer can't reinstall around an existing
-  /home: "erase the disk" erases it too. Back it up first.
+  Separate, so a full /home can't stop the system, and Arch can be installed again later without
+  losing your files (this installer offers that when it finds an earlier install).
 
 EOF
 def_root=64; (( space_gib < 160 )) && def_root=$(( space_gib * 3 / 5 )); (( def_root < 24 )) && def_root=24
@@ -325,8 +370,16 @@ ask_until HOME_SIZE "Size of /home in GiB (Enter = all ${left} GiB)" "rest" \
     "press Enter for all ${left} GiB, or enter a number between 8 and ${left}"
 if [[ $HOME_SIZE == rest ]]; then info "home = ${left} GiB (all that is left)"
 else info "home = ${HOME_SIZE} GiB, $(( left - HOME_SIZE )) GiB stays unallocated for later"; fi
+fi
+# Snapshots need Btrfs for /; without them it is ext4. /home is ext4 either way.
+if [[ -z ${SNAPSHOTS:-} && ${ASSUME_YES:-no} != yes ]]; then
+    printf '\n  Snapshots: before every update the system saves its state. If an update breaks something, pick "Go back to an\n'
+    printf '  earlier state" in the boot menu. They take some room in root and never touch /home (so they are no backup of your files).\n'
+fi
+ask_yn SNAPSHOTS "Use snapshots? y/n" "y"
 
-ask HOST_NAME "Hostname" "archlinux"
+ask HOST_NAME "Hostname" "${old_host:-archlinux}"
+[[ $KEEP_HOME == yes ]] && keep_home_user
 ask_until USERNAME "Username" "" '[[ $REPLY =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]' "lowercase letters, digits, - and _ (start with a letter)"
 ask_password USER_PASSWORD "Password for $USERNAME (also used for sudo)"
 ask_until TIMEZONE "Timezone (Region/City)" "America/New_York" '[[ -f /usr/share/zoneinfo/$REPLY && $REPLY != */ ]]' \
@@ -402,10 +455,11 @@ apps_txt=$( [[ ${APPS,,} == all || ${APPS,,} == none ]] && echo "${APPS,,}" || (
 # protects a stolen PC while Secure Boot is on (without it the TPM hands the key to any system started on this PC). So:
 #   SECURE_BOOT=yes   password until Secure Boot is turned on in the BIOS, from then on the TPM (system/usr/local/bin/secure-boot)
 #   TPM_UNLOCK=yes    TPM right away, without Secure Boot: convenient, weak
-if [[ -z ${ENCRYPT:-} && ${ASSUME_YES:-no} != yes ]]; then
+if [[ -z ${ENCRYPT:-} && ${ASSUME_YES:-no} != yes && $KEEP_HOME == no ]]; then
     printf '\n  Disk encryption keeps your files unreadable if the PC or its disk is stolen. You type a disk password at every\n'
     printf '  start. %sWithout a password it is only safe with Secure Boot on%s (next question).\n' "$c_warn" "$c_off"
 fi
+[[ $KEEP_HOME == yes ]] && ENCRYPT=$old_encrypted     # / and /home are always both encrypted or both not
 ask_yn ENCRYPT "Encrypt the disk? y/n" "n"
 has_tpm=no; [[ -e /sys/class/tpm/tpm0 ]] && has_tpm=yes
 if [[ $ENCRYPT == yes ]]; then
@@ -521,6 +575,10 @@ if [[ $INSTALL_MODE == free ]]; then
 else
     disk_txt="$DISK (${disk_gib} GiB) -- WILL BE ERASED"; boot_txt="EFI 1 GiB"
 fi
+if [[ $KEEP_HOME == yes ]]; then
+    disk_txt="$DISK: $old_root (the old system) WILL BE ERASED, /home on $old_home is KEPT"
+    boot_txt="boot $old_boot" home_txt="as it is, ${left} GiB"
+fi
 cat <<EOF
 
   Disk      : $disk_txt
@@ -531,13 +589,16 @@ cat <<EOF
   Desktop   : ${desk_txt}
   Apps      : ${apps_txt}     Offline: $OFFLINE
   Encrypt   : ${enc_txt}
+  Snapshots : ${SNAPSHOTS}
   Secure Boot: $([[ $SECURE_BOOT == yes ]] && echo "ready for it (off or on, your choice)" || echo "not prepared, leave it off")
   Remote    : SSH: ${SSH}, automatic login: ${login_txt}, Wake-on-LAN: ${WOL}
   Dotfiles  : $DOTFILES_REPO
 
 EOF
 if [[ "${ASSUME_YES:-no}" != yes ]]; then
-    if [[ $INSTALL_MODE == free ]]; then
+    if [[ $KEEP_HOME == yes ]]; then
+        read -rp "Type the disk name ($(basename "$DISK")) to erase the old system on $old_root and install again: " confirm </dev/tty
+    elif [[ $INSTALL_MODE == free ]]; then
         read -rp "Type the disk name ($(basename "$DISK")) to install into its free space: " confirm </dev/tty
     else
         read -rp "Type the disk name ($(basename "$DISK")) to erase it and install: " confirm </dev/tty
@@ -603,7 +664,9 @@ cryptsetup close home 2>/dev/null || true; cryptsetup close root 2>/dev/null || 
 swapoff -a || true
 home_end=0; [[ $HOME_SIZE != rest ]] && home_end="+${HOME_SIZE}G"
 BOOT_MNT=/boot   # where the EFI partition is mounted (/efi next to an XBOOTLDR /boot)
-if [[ $INSTALL_MODE == free ]]; then
+if [[ $KEEP_HOME == yes ]]; then
+    keep_home_partitions          # P_EFI, P_BOOT, P_ROOT, P_HOME, BOOT_MNT; /home is write-protected from here on
+elif [[ $INSTALL_MODE == free ]]; then
     if [[ -n $SHRINK_PART ]]; then
         info "Making room: $SHRINK_PART gets ${SHRINK_GIB} GiB smaller. Don't turn the PC off."
         findmnt -rn -S "$SHRINK_PART" >/dev/null && die "$SHRINK_PART is mounted; unmount it first."
@@ -664,23 +727,49 @@ else
 fi
 DEV_ROOT=$P_ROOT DEV_HOME=$P_HOME
 if [[ $ENCRYPT == yes ]]; then
-    info "Encrypting / and /home (LUKS2)"
-    home_key=$(mktemp); chmod 600 "$home_key"
-    head -c 64 /dev/urandom > "$home_key"
+    info "Encrypting $([[ $KEEP_HOME == yes ]] && echo "/" || echo "/ and /home") (LUKS2)"
+    if [[ $KEEP_HOME == no ]]; then      # a kept /home has its new key already (keep-home.sh)
+        home_key=$(mktemp); chmod 600 "$home_key"
+        head -c 64 /dev/urandom > "$home_key"
+    fi
     printf '%s' "$LUKS_PASSWORD" | cryptsetup luksFormat --type luks2 --batch-mode --label root-crypt "$P_ROOT" --key-file=-
     printf '%s' "$LUKS_PASSWORD" | cryptsetup open --key-file=- "$P_ROOT" root
-    cryptsetup luksFormat --type luks2 --batch-mode --label home-crypt "$P_HOME" --key-file="$home_key"
-    # the password opens /home too (rescue from a live USB), besides the key file
-    printf '%s' "$LUKS_PASSWORD" | cryptsetup luksAddKey --key-file="$home_key" "$P_HOME" -
-    cryptsetup open --key-file="$home_key" "$P_HOME" home
+    if [[ $KEEP_HOME == no ]]; then
+        cryptsetup luksFormat --type luks2 --batch-mode --label home-crypt "$P_HOME" --key-file="$home_key"
+        # the password opens /home too (rescue from a live USB), besides the key file
+        printf '%s' "$LUKS_PASSWORD" | cryptsetup luksAddKey --key-file="$home_key" "$P_HOME" -
+        cryptsetup open --key-file="$home_key" "$P_HOME" home
+    fi
     DEV_ROOT=/dev/mapper/root DEV_HOME=/dev/mapper/home
 fi
-mkfs.ext4 -q -F -L root "$DEV_ROOT"
-mkfs.ext4 -q -F -L home "$DEV_HOME"
-mount "$DEV_ROOT" "$MNT"
+[[ $KEEP_HOME == yes ]] || mkfs.ext4 -q -F -L home "$DEV_HOME"
+if [[ $SNAPSHOTS == yes ]]; then
+    # @ is /; what must not go back together with the system gets its own subvolume next to it: logs, package cache, the
+    # swap file, Docker's and libvirt's data
+    subvols=("@snapshots .snapshots 750" "@log var/log 755" "@cache var/cache 755" "@swap swap 700" "@docker var/lib/docker 710"
+             "@containerd var/lib/containerd 711" "@vms var/lib/libvirt/images 711")
+    btrfs_opts=noatime,compress=zstd:1
+    mkfs.btrfs -q -f -L root "$DEV_ROOT"
+    mount "$DEV_ROOT" "$MNT"
+    btrfs subvolume create "$MNT/@" >/dev/null
+    for v in "${subvols[@]}"; do read -r sv _ <<<"$v"; btrfs subvolume create "$MNT/$sv" >/dev/null; done
+    chattr +C "$MNT/@vms" "$MNT/@swap"      # disk images: no copy-on-write
+    umount "$MNT"
+    mount -o "$btrfs_opts,subvol=@" "$DEV_ROOT" "$MNT"
+    for v in "${subvols[@]}"; do
+        read -r sv dir mode <<<"$v"
+        mount --mkdir -o "$btrfs_opts,subvol=$sv" "$DEV_ROOT" "$MNT/$dir"; chmod "$mode" "$MNT/$dir"
+    done
+    mkdir -p "$MNT"/var/lib/{machines,portables}      # else systemd makes them subvolumes, which snapshots leave out
+else
+    mkfs.ext4 -q -F -L root "$DEV_ROOT"
+    mount "$DEV_ROOT" "$MNT"
+fi
 mount --mkdir -o umask=0077 "$P_EFI" "$MNT$BOOT_MNT"
 [[ $BOOT_MNT == /efi ]] && mount --mkdir -o umask=0077 "$P_BOOT" "$MNT/boot"
+[[ $KEEP_HOME == yes ]] && keep_home_open       # checks that nothing about it changed, ends the write protection
 mount --mkdir "$DEV_HOME" "$MNT/home"
+[[ $KEEP_HOME == yes && -d $MNT/home/$USERNAME ]] && keep_home_save
 
 # ---------------------------------------------------------------- packages
 enable_multilib() { sed -i '/^#\[multilib\]/,/^#Include/ s/^#//' "$1"; }
@@ -689,6 +778,7 @@ enable_multilib /etc/pacman.conf
 
 pkgs=( $(pkgs_from "$PKG_DIR/base.txt" "$PKG_DIR/desktop.txt" "${desk_lists[@]}") "${ucode[@]}" "${gpu[@]}" "${vm_pkgs[@]}" "${fw[@]}" "${fp[@]}" )
 [[ $INSTALL_APPS == yes ]] && pkgs+=( $(group_pkgs "$PKG_DIR/apps.txt" "${app_sel[@]}") )
+[[ $SNAPSHOTS == yes ]] && pkgs+=( $(pkgs_from "$PKG_DIR/snapshots.txt") )
 aur_failed=()
 aur=( $(pkgs_from "$PKG_DIR/desktop-aur.txt") )
 [[ $INSTALL_APPS == yes ]] && aur+=( $(group_pkgs "$PKG_DIR/apps-aur.txt" "${app_sel[@]}") )
@@ -722,6 +812,8 @@ install -Dm644 /dev/stdin "$skip_modules" <<<$'install uinput /bin/true\ninstall
 info "Installing ${#pkgs[@]} packages (pacstrap)"
 pacstrap -K -C "$pacstrap_conf" "$MNT" "${pkgs[@]}"
 genfstab -U "$MNT" >> "$MNT/etc/fstab"
+# subvolumes by name only: after going back to a snapshot, @ is another subvolume with the same name
+sed -i 's/,subvolid=[0-9]*//; s/subvolid=[0-9]*,//' "$MNT/etc/fstab"
 if [[ $ENCRYPT == yes ]]; then
     # /home opens at boot with this key file (systemd-cryptsetup finds /etc/cryptsetup-keys.d/<name>.key)
     install -Dm400 "$home_key" "$MNT/etc/cryptsetup-keys.d/home.key"; shred -u "$home_key"
@@ -729,10 +821,15 @@ if [[ $ENCRYPT == yes ]]; then
     echo "home UUID=$(blkid -s UUID -o value "$P_HOME") none luks,discard" >> "$MNT/etc/crypttab"
 fi
 
+make_swap() {   # make_swap FILE MiB   (Btrfs wants it without copy-on-write and compression)
+    if [[ $(stat -f -c %T "$(dirname "$1")") == btrfs ]]; then btrfs filesystem mkswapfile --size "${2}m" "$1" >/dev/null
+    else ( umask 077; fallocate -l "${2}M" "$1" ) && chmod 600 "$1" && mkswap -q "$1"; fi
+}
 if (( SWAP_SIZE )); then     # lower priority than zram (100), so it is only used when that is full
-    ( umask 077; fallocate -l "${SWAP_SIZE}G" "$MNT/swapfile" ) && chmod 600 "$MNT/swapfile" && mkswap -q "$MNT/swapfile" \
-        && printf '\n# swap file (installer)\n/swapfile none swap defaults,pri=10 0 0\n' >> "$MNT/etc/fstab" \
-        || { rm -f "$MNT/swapfile"; warn "couldn't make the swap file; the system works without it"; }
+    swap_file=/swapfile; [[ $SNAPSHOTS == yes ]] && swap_file=/swap/swapfile
+    make_swap "$MNT$swap_file" $(( SWAP_SIZE * 1024 )) \
+        && printf '\n# swap file (installer)\n%s none swap defaults,pri=10 0 0\n' "$swap_file" >> "$MNT/etc/fstab" \
+        || { rm -f "$MNT$swap_file"; warn "couldn't make the swap file; the system works without it"; }
 fi
 
 # target keeps the normal online pacman.conf, with multilib + parallel downloads
@@ -784,7 +881,7 @@ loader_conf="$MNT$BOOT_MNT/loader/loader.conf"
 fallback="$MNT$BOOT_MNT/EFI/BOOT/BOOTX64.EFI"; fallback_keep=""
 if [[ $INSTALL_MODE == free ]]; then
     [[ -f $fallback ]] && { fallback_keep=$(mktemp); cp "$fallback" "$fallback_keep"; }
-    [[ -f $loader_conf ]] && cp "$loader_conf" "$loader_conf.before-arch"
+    [[ -f $loader_conf ]] && cp -n "$loader_conf" "$loader_conf.before-arch"
 fi
 if [[ $BOOT_MNT == /efi ]]; then
     in_chroot "bootctl install --esp-path=/efi --boot-path=/boot"
@@ -811,12 +908,14 @@ boot_entry() {
 }
 [[ $SECURE_BOOT == yes ]] || boot_entry
 root_uuid=$(blkid -s UUID -o value "$DEV_ROOT")
-root_args="root=UUID=$root_uuid"
+root_args="root=UUID=$root_uuid"; root_flags=""
+[[ $SNAPSHOTS == yes ]] && root_flags=" rootflags=subvol=@"
 if [[ $ENCRYPT == yes ]]; then
     luks_uuid=$(blkid -s UUID -o value "$P_ROOT")
     luks_opts=discard; [[ $unlock == tpm ]] && luks_opts+=",tpm2-device=auto"
     root_args="rd.luks.name=$luks_uuid=root rd.luks.options=$luks_uuid=$luks_opts root=/dev/mapper/root"
 fi
+root_args+=$root_flags
 initrds=""; for u in "${ucode[@]}"; do initrds+="initrd  /$u.img"$'\n'; done
 # loader.conf lives on the EFI partition; the entries + kernels on /boot (the same one, or XBOOTLDR).
 # systemd-boot finds Windows (EFI/Microsoft/Boot/bootmgfw.efi) by itself and lists it.
@@ -847,13 +946,16 @@ if [[ -f $MNT/boot/vmlinuz-linux-lts && -f $MNT/boot/initramfs-linux-lts.img ]];
     sed -e "s#^title .*#title   ${entry_title} (LTS, spare kernel)#" -e 's#^linux .*#linux   /vmlinuz-linux-lts#' \
         -e 's#^initrd  */initramfs-linux\.img$#initrd  /initramfs-linux-lts.img#' \
         "$MNT/boot/loader/entries/$entry_id.conf" > "$MNT/boot/loader/entries/$entry_id-lts.conf"
+    # the menu of system/usr/local/bin/snapshots, inside the spare kernel's initramfs
+    [[ $SNAPSHOTS == yes ]] && sed -e 's/^title .*/title   Go back to an earlier state/' -e '/^options/ { s/ quiet\b//; s/$/ snapshots.restore/ }' \
+        "$MNT/boot/loader/entries/$entry_id-lts.conf" > "$MNT/boot/loader/entries/$entry_id-restore.conf"
 fi
 if [[ $INSTALL_MODE == free ]]; then
     # e.g. EFI/ubuntu/shimx64.efi (GRUB). The entry has to live on the EFI partition next to its file.
     esp_root="$MNT$BOOT_MNT"
     for d in "$esp_root"/EFI/*/; do
         vendor=$(basename "$d")
-        case ${vendor,,} in microsoft|systemd|boot|linux|tools) continue ;; esac
+        case ${vendor,,} in microsoft|systemd|boot|linux|tools|arch-shim) continue ;; esac
         ldr=""
         for f in shimx64.efi grubx64.efi; do
             ldr=$(find "$d" -maxdepth 1 -iname "$f" -print -quit); [[ -n $ldr ]] && break
@@ -933,6 +1035,13 @@ if [[ $nvidia == yes ]]; then
 EOF
 fi
 [[ $ENCRYPT == yes ]] && sed -i '/^HOOKS=/ s/ block / block sd-encrypt /' "$MNT/etc/mkinitcpio.conf"
+if [[ $SNAPSHOTS == yes ]]; then
+    sys="$SCRIPT_DIR/../system"
+    install -Dm755 "$sys/usr/local/bin/snapshots" "$MNT/usr/local/bin/snapshots"
+    install -Dm644 "$sys/etc/initcpio/install/snapshots" "$MNT/etc/initcpio/install/snapshots"
+    install -Dm644 "$sys/etc/systemd/system/snapshots-restore.service" "$MNT/etc/systemd/system/snapshots-restore.service"
+    sed -i '/^HOOKS=/ s/ filesystems/ snapshots filesystems/' "$MNT/etc/mkinitcpio.conf"
+fi
 in_chroot "mkinitcpio -P" >/dev/null
 if [[ $ENCRYPT == yes ]]; then
     pwfile="$MNT/root/.luks-pw"; install -m600 /dev/null "$pwfile"; printf '%s' "$LUKS_PASSWORD" > "$pwfile"
@@ -960,7 +1069,7 @@ fi
 # user
 groups=wheel
 for g in docker libvirt kvm input video; do in_chroot "getent group $g" >/dev/null && groups+=",$g"; done
-in_chroot "useradd -m -G $groups -s /bin/zsh $USERNAME"
+if [[ $KEEP_HOME == yes ]]; then keep_home_useradd; else in_chroot "useradd -m -G $groups -s /bin/zsh $USERNAME"; fi
 printf '%s:%s\n' "$USERNAME" "$USER_PASSWORD" | arch-chroot "$MNT" chpasswd
 in_chroot "passwd -l root" >/dev/null
 echo '%wheel ALL=(ALL:ALL) ALL' > "$MNT/etc/sudoers.d/10-wheel"
@@ -971,7 +1080,7 @@ echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node
     | install -Dm644 /dev/stdin "$MNT/etc/udev/rules.d/60-uinput-user.rules"
 
 # desktop defaults (users can still change them)
-# dark mode system-wide: Firefox, GTK4/libadwaita apps and the desktop portal follow this
+# dark mode system-wide and no minimize/maximize/close buttons on windows: Firefox, GTK4/libadwaita apps and the desktop portal follow this
 install -Dm644 /dev/stdin "$MNT/etc/dconf/profile/user" <<'EOF'
 user-db:user
 system-db:local
@@ -979,6 +1088,9 @@ EOF
 install -Dm644 /dev/stdin "$MNT/etc/dconf/db/local.d/00-arch-desktop" <<'EOF'
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
+
+[org/gnome/desktop/wm/preferences]
+button-layout=':'
 EOF
 in_chroot "dconf update"
 # Firefox: vertical tabs and dark websites by default (autoconfig accepts any pref, unlike policies.json)
@@ -1026,6 +1138,7 @@ fi
 # virus definitions for rofi "Check Download": fetched once a day (none on the ISO; before the first time: sudo freshclam)
 [[ -e "$MNT/usr/lib/systemd/system/clamav-freshclam-once.timer" ]] && svc+=(clamav-freshclam-once.timer)
 if has_app remote; then svc+=(tailscaled); fi
+[[ $SNAPSHOTS == yes ]] && svc+=(snapper-cleanup.timer btrfs-scrub@-.timer)
 if [[ $SSH == yes ]]; then svc+=(sshd); fi
 in_chroot "systemctl enable ${svc[*]}" 2>&1 | grep -v '^Created symlink' || true
 
@@ -1076,7 +1189,8 @@ if (( ${#aur[@]} )); then
         read -r room dir < <(df -BM --output=avail,target "$MNT/var/tmp" "$MNT/home" | tail -n +2 | sort -rn | head -1)
         room=$(( ${room%M} - 6144 )); (( swap_mb > room )) && swap_mb=$room
         swapf="$dir/.installer.swap"
-        if (( swap_mb > 512 )) && fallocate -l "${swap_mb}M" "$swapf" 2>/dev/null && chmod 600 "$swapf" && mkswap -q "$swapf" && swapon "$swapf"; then
+        [[ $dir != "$MNT/home" && $SNAPSHOTS == yes ]] && swapf="$MNT/swap/.installer.swap"
+        if (( swap_mb > 512 )) && make_swap "$swapf" "$swap_mb" 2>/dev/null && swapon "$swapf"; then
             info "$(( mem_kb / 1024 / 1024 + 1 )) GB of memory: $(( (swap_mb + 512) / 1024 )) GB temporary swap for the AUR builds, $jobs build job(s)"
         else rm -f "$swapf"; swapf=""; fi
     fi
@@ -1110,22 +1224,30 @@ if [[ -d "$DOTFILES_REPO" ]]; then   # local snapshot (offline ISO): copy it int
     cp -a "$DOTFILES_REPO" "$MNT$stage/dotfiles"; src="file://$stage/dotfiles"
 fi
 in_chroot "chown -R $USERNAME: $stage"
-as_user "chezmoi init --apply '$src'"
+# KEEP_SETTINGS=yes (reinstall with /home kept): the desktop settings in the home folder stay as they are
+[[ $KEEP_HOME == yes ]] || KEEP_SETTINGS=no
+if [[ $KEEP_SETTINGS == yes ]]; then info "Keeping the desktop settings that are in /home"
+elif [[ $KEEP_HOME == yes && -d "$MNT/home/$USERNAME/.config" ]]; then
+    keep_home_move_dotfiles
+    as_user "chezmoi init '$src'"
+    keep_home_copy_managed
+    as_user "chezmoi apply --force"
+else as_user "chezmoi init --apply '$src'"; fi
 # installed from a local snapshot: future updates come from the repo's real address instead
-if [[ -d "$DOTFILES_REPO" && -n "$DOTFILES_UPDATE_URL" ]]; then
+if [[ -d "$DOTFILES_REPO" && -n "$DOTFILES_UPDATE_URL" && $KEEP_SETTINGS == no ]]; then
     as_user "git -C ~/.local/share/chezmoi remote set-url origin '$DOTFILES_UPDATE_URL'" \
         && info "Dotfile updates: $DOTFILES_UPDATE_URL (chezmoi update, or rofi \"Update\")" \
         || warn "couldn't set the dotfiles update address; later: chezmoi git -- remote set-url origin $DOTFILES_UPDATE_URL"
 fi
 # nvim plugins prebuilt by build-offline-repo.sh (otherwise nvim installs them on first start online)
-if [[ $OFFLINE == yes && -f "$OFFLINE_REPO/nvim-plugins.tar.zst" ]]; then
+if [[ $OFFLINE == yes && -f "$OFFLINE_REPO/nvim-plugins.tar.zst" && ! -d "$MNT/home/$USERNAME/.local/share/nvim" ]]; then
     as_user "mkdir -p ~/.local/share/nvim"
     tar -C "$MNT/home/$USERNAME/.local/share/nvim" --zstd -xf "$OFFLINE_REPO/nvim-plugins.tar.zst" \
         && in_chroot "chown -R $USERNAME: /home/$USERNAME/.local/share/nvim" \
         || warn "nvim plugins couldn't be unpacked; nvim installs them on first start with internet."
 fi
 # Pokedaisy (GB/GBA/DS, not packaged): from the offline repo, else downloaded from pokedaisy.com
-if has_app emulators; then
+if has_app emulators && [[ ! -d "$MNT/home/$USERNAME/.local/share/pokedaisy/app" ]]; then
     pd=""
     if [[ $OFFLINE == yes && -f "$OFFLINE_REPO/pokedaisy-linux-x86_64.zip" ]]; then
         cp "$OFFLINE_REPO/pokedaisy-linux-x86_64.zip" "$MNT$stage/" && in_chroot "chown $USERNAME: $stage/pokedaisy-linux-x86_64.zip"
@@ -1148,16 +1270,16 @@ global_prep_cmd = [{"do":"/home/$USERNAME/scripts/sunshine-prep.sh do","undo":"/
 EOF
 fi
 # rofi-contrast runs directly: wal -o starts its script detached, which the chroot can cut short
-as_user "wal -n -s -t -e -q --theme $stage/theme.json && python3 \$HOME/scripts/rofi-contrast.py" || warn "pywal theme failed; colors fall back to defaults."
+[[ $KEEP_SETTINGS == yes && -d "$MNT/home/$USERNAME/.cache/wal" ]] || as_user "wal -n -s -t -e -q --theme $stage/theme.json && python3 \$HOME/scripts/rofi-contrast.py" || warn "pywal theme failed; colors fall back to defaults."
 rm -rf "${MNT:?}$stage"
 
 # login screen theme matching the lock screen. Both start black; rofi "Lock Screen Image" sets a picture for both.
-sys_src="$MNT/home/$USERNAME/.local/share/chezmoi/system"
+sys_src="$SCRIPT_DIR/../system"
 if [[ -d "$sys_src/usr/share/sddm/themes/niri-lock" ]]; then
     cp -r "$sys_src/usr/share/sddm/themes/niri-lock" "$MNT/usr/share/sddm/themes/"
     install -Dm644 "$sys_src/etc/sddm.conf.d/10-theme.conf" "$MNT/etc/sddm.conf.d/10-theme.conf"
 fi
-as_user "mkdir -p ~/.config/lock-screen && echo black > ~/.config/lock-screen/image"
+[[ $KEEP_SETTINGS == yes && -e "$MNT/home/$USERNAME/.config/lock-screen/image" ]] || as_user "mkdir -p ~/.config/lock-screen && echo black > ~/.config/lock-screen/image"
 
 # Secure Boot: shim + signed boot files (after the AUR step: shim-signed-bin comes from there on online installs)
 if [[ -d $sys_src ]]; then      # always there, so it can also be set up later: sudo secure-boot setup
@@ -1229,29 +1351,44 @@ MACAddressPolicy=persistent
 EOF
 fi
 
-hook="/home/$USERNAME/.local/share/chezmoi/system/etc/pacman.d/hooks/papirus-folders.hook"
-if [[ -f "$MNT$hook" ]]; then
-    install -Dm644 "$MNT$hook" "$MNT/etc/pacman.d/hooks/papirus-folders.hook"
+hook="$sys_src/etc/pacman.d/hooks/papirus-folders.hook"
+if [[ -f "$hook" ]]; then
+    install -Dm644 "$hook" "$MNT/etc/pacman.d/hooks/papirus-folders.hook"
     in_chroot "papirus-folders -C paleorange --theme Papirus-Dark && papirus-folders -C paleorange --theme Papirus" >/dev/null 2>&1 || true
 fi
 
 as_user "xdg-user-dirs-update"
 in_chroot "mandb -q" >/dev/null 2>&1 || true      # "man -k word" works from the first start, not only after the nightly run
 # free books + a start page in ~/Documents/Guides, example pages for the tldr command (install/guides/)
-info "Adding the guides"
 guides=$(as_user 'd=$(xdg-user-dir DOCUMENTS); [ "$d" = "$HOME" ] && d=$HOME/Documents; echo "$d/Guides"' | tail -1)
+if [[ ! -d "$MNT$guides" ]]; then      # already there after a reinstall that kept /home
+info "Adding the guides"
 from=""; [[ $OFFLINE == yes ]] && from=$OFFLINE_REPO/guides
 GUIDES_OFFLINE=$OFFLINE bash "$SCRIPT_DIR/guides/get-guides.sh" "$MNT$guides" "$from" \
     || warn "some guides are missing; later: bash ~/.local/share/chezmoi/install/guides/get-guides.sh '$guides'"
 cp "$SCRIPT_DIR/guides/Start here.html" "$MNT$guides/"
+in_chroot "chown $USERNAME: '$(dirname "$guides")' && chown -R $USERNAME: '$guides'"
 tldr_dir=/home/$USERNAME/.cache/tealdeer/tldr-pages/pages.en
 if [[ -f "$MNT$guides/tldr-pages.en.zip" ]]; then
     mkdir -p "$MNT$tldr_dir"
     bsdtar -xf "$MNT$guides/tldr-pages.en.zip" -C "$MNT$tldr_dir" || warn "unpacking the tldr pages failed; later: tldr --update"
     rm -f "$MNT$guides/tldr-pages.en.zip"
+    in_chroot "chown -R $USERNAME: /home/$USERNAME/.cache"
 fi
-in_chroot "chown -R $USERNAME: /home/$USERNAME/.cache '$(dirname "$guides")'"
-as_user "mkdir -p ~/Pictures/Wallpapers && cat > ~/Pictures/Wallpapers/README.txt" <<'EOF'
+fi
+# Obsidian: a starter vault (Home page, topics, two plugins) in ~/Documents/Notes, the folder of the rofi notes menu
+if has_app office; then
+    notes=$(dirname "$guides")/Notes
+    if [[ -z $(ls -A "$MNT$notes" 2>/dev/null) ]]; then
+        mkdir -p "$MNT$notes" "$MNT/home/$USERNAME/.config/obsidian"
+        cp -r "$SCRIPT_DIR/obsidian/vault/." "$MNT$notes/"
+        [[ -e $MNT/home/$USERNAME/.config/obsidian/obsidian.json ]] \
+            || printf '{"vaults":{"%s":{"path":"%s","ts":%s000,"open":true}}}\n' "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" \
+                "$notes" "$(date +%s)" > "$MNT/home/$USERNAME/.config/obsidian/obsidian.json"
+        in_chroot "chown -R $USERNAME: /home/$USERNAME/.config/obsidian '$notes'"
+    fi
+fi
+[[ -e "$MNT/home/$USERNAME/Pictures/Wallpapers/README.txt" ]] || as_user "mkdir -p ~/Pictures/Wallpapers && cat > ~/Pictures/Wallpapers/README.txt" <<'EOF'
 Put your wallpapers in this folder (~/Pictures/Wallpapers).
 
 Pick one with Mod+T (wallpaper picker), or Mod+Shift+T for a random one.
@@ -1263,9 +1400,9 @@ EOF
 # Startup wallpaper: copy it into ~/Pictures/Wallpapers and pre-select it in skwd's state, so
 # skwd-walld restores it on the first login like any wallpaper picked with Mod+T.
 start_wp=$(ls "$SCRIPT_DIR"/wallpapers/* 2>/dev/null | head -1 || true)
-if [[ -n "$start_wp" ]]; then
+if [[ -n "$start_wp" && $KEEP_SETTINGS == no ]]; then
     wp_name=$(basename "$start_wp"); wp="/home/$USERNAME/Pictures/Wallpapers/$wp_name"
-    install -Dm644 "$start_wp" "$MNT$wp"
+    [[ -e "$MNT$wp" ]] || install -Dm644 "$start_wp" "$MNT$wp"
     cache="$MNT/home/$USERNAME/.cache/skwd-wall-v2"; mkdir -p "$cache"
     printf '{"any":{"path":"%s","type":"static","we_id":""},"landscape":null,"portrait":null}\n' "$wp" > "$cache/last-applied.json"
     printf '{"mute":true,"path":"%s","thumb":"%s","type":"static","volume":20,"we_id":""}\n' "$wp" "$wp" > "$cache/last-wallpaper.json"
@@ -1277,7 +1414,7 @@ c = json.load(open(p))
 c.setdefault("components", {}).setdefault("wallpaperSelector", {})["lastAppliedKey"] = "static:" + name
 json.dump(c, open(p, "w"), indent=4)
 PY
-    in_chroot "chown -R $USERNAME: /home/$USERNAME/Pictures /home/$USERNAME/.cache /home/$USERNAME/.config/skwd-wall-v2"
+    in_chroot "chown $USERNAME: /home/$USERNAME/Pictures /home/$USERNAME/Pictures/Wallpapers '$wp' && chown -R $USERNAME: /home/$USERNAME/.cache /home/$USERNAME/.config/skwd-wall-v2"
 fi
 
 if [[ $ENCRYPT == yes ]]; then
@@ -1309,7 +1446,8 @@ after that the TPM opens it, but only for this signed system. Check: sudo secure
             echo "Set up the TPM again after it stopped working (asks for the disk password):"
             echo "    $reenroll"
         fi
-        echo "Change the disk password:   sudo cryptsetup luksChangeKey $P_ROOT"
+        echo "Change the disk password (both, with the same new one: a later reinstall that keeps /home asks for it):"
+        echo "    sudo cryptsetup luksChangeKey $P_ROOT ; sudo cryptsetup luksChangeKey $P_HOME"
     } > "$MNT$note"
     in_chroot "chown $USERNAME: $note && chmod 600 $note"
 fi
@@ -1321,6 +1459,16 @@ if (( ${#aur_failed[@]} )); then
 fi
 # the install leaves a copy of every package in the cache (~3 GB; offline they are already on the stick)
 rm -rf "${MNT:?}"/var/cache/pacman/pkg/*
+[[ $KEEP_HOME == yes ]] && keep_home_verify
+if [[ $SNAPSHOTS == yes ]]; then     # last, so nothing above made snapshots of a half-finished system
+    snap_conf="$MNT/etc/snapper/configs/root"
+    install -Dm640 "$MNT/usr/share/snapper/config-templates/default" "$snap_conf"
+    # one before and after every pacman transaction, no hourly ones; the last 20, fewer (at least 4) when / gets full
+    sed -i -E 's/^TIMELINE_CREATE=.*/TIMELINE_CREATE="no"/; s/^NUMBER_LIMIT=.*/NUMBER_LIMIT="4-20"/; s/^NUMBER_LIMIT_IMPORTANT=.*/NUMBER_LIMIT_IMPORTANT="2-6"/' "$snap_conf"
+    mkdir -p "$MNT/etc/conf.d"; echo 'SNAPPER_CONFIGS="root"' > "$MNT/etc/conf.d/snapper"
+    in_chroot "snapper --no-dbus create --cleanup-algorithm number --description 'fresh install'" \
+        || warn "the first snapshot failed; check on the new system with: sudo snapper create"
+fi
 info "Unmounting"
 # pacman-key leaves gpg-agent/keyboxd running inside the target, which can keep /mnt busy
 gpgconf --homedir "$MNT/etc/pacman.d/gnupg" --kill all 2>/dev/null || true
@@ -1343,6 +1491,10 @@ if [[ $SECURE_BOOT == yes ]]; then
     echo "    After that you can turn Secure Boot on in the BIOS, or leave it off: both work. On a Surface choose"
     echo "    \"Microsoft & 3rd party CA\". Missed the screen?  sudo secure-boot enroll   (state: sudo secure-boot status)"
     [[ $unlock == secureboot ]] && echo "    The disk asks for its password until Secure Boot is on, then the TPM opens it."
+fi
+if [[ $SNAPSHOTS == yes ]]; then
+    printf '\n%s==> Snapshots%s are made before every update. If one breaks something: "Go back to an earlier state" in the boot\n' "$c_ok" "$c_off"
+    echo "    menu, or  snapshots  in a terminal. /home isn't part of them: keep your own backup of your files."
 fi
 if has_app streaming; then
     printf '\n%s==> Streaming:%s Sunshine starts with the desktop. Open https://localhost:47990, pick a\n' "$c_ok" "$c_off"
@@ -1384,6 +1536,7 @@ fi
 dual_txt=""
 [[ $DESKTOPS == both ]] && dual_txt=$'\n  Pick niri or Umbriel at the bottom left of the login screen (it remembers the last one).'
 [[ -n $SHRINK_PART ]] && dual_txt+=$'\n  '"$SHRINK_PART is ${SHRINK_GIB} GiB smaller now, its files are all there."
+[[ $KEEP_HOME == yes ]] && dual_txt+=$'\n  '"$kh_result"$'\n  Settings and program list of the old system: '"~/$old_dir"
 [[ $INSTALL_MODE == free ]] && dual_txt+=$'\n  Your other partitions were left as they were. At every start a menu lets you pick\n  Arch or the other system (Arch after 5 s). If the other system is missing\n  there, choose it in the PC\'s boot menu (often F12/F11/Esc at power-on).'
 virt=$(systemd-detect-virt 2>/dev/null || true)
 if [[ -n "$virt" && "$virt" != none ]]; then

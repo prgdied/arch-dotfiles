@@ -1,0 +1,18 @@
+# Runs only inside the initramfs, and only from the boot menu entry "Go back to an earlier state"
+[Unit]
+Description=Go back to an earlier state of the system
+DefaultDependencies=no
+ConditionKernelCommandLine=snapshots.restore
+ConditionPathExists=/etc/initrd-release
+After=initrd-root-device.target systemd-vconsole-setup.service
+Before=sysroot.mount systemd-fsck-root.service initrd-root-fs.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /usr/bin/snapshots restore-menu
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TimeoutStartSec=infinity
