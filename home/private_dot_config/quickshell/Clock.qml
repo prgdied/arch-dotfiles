@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell.Io
 
 Item {
     id: root
@@ -70,14 +69,5 @@ Item {
             Qt.formatDate(new Date(), "MMMM d, yyyy"),
             "Week " + root.getWeek()
         ])
-    }
-
-    Process {
-        id: calProc; running: false
-        command: ["bash", "-c", "u=https://calendar.google.com; if command -v chromium >/dev/null; then chromium --app=$u & else xdg-open $u & fi"]
-    }
-    MouseArea {
-        anchors.fill: parent
-        onClicked: { calProc.running = false; calProc.running = true }
     }
 }
