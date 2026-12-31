@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>After installing</title>
+<style>
+  :root { color-scheme: light dark; --line: #8886; --dim: #777; }
+  body { font: 17px/1.55 Roboto, "Noto Sans", sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { margin-bottom: .2rem; } h2 { margin-top: 2.2rem; border-bottom: 1px solid var(--line); }
+  table { border-collapse: collapse; width: 100%; } td { padding: .35rem .6rem .35rem 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+  td:first-child { white-space: nowrap; }
+  code, kbd { font-family: "JetBrainsMono Nerd Font", monospace; font-size: .9em; padding: .05em .35em; border: 1px solid var(--line); border-radius: 4px; }
+  small { color: var(--dim); }
+  @media (max-width: 36rem) { td:first-child { white-space: normal; } }
+</style>
+</head>
+<body>
+<h1>After installing</h1>
+<p>A short list for the first day, most important first. Only the first part is needed; skip what doesn't fit your PC.
+Tools named in <b>bold</b> with "launcher, scripts" are found with <kbd>Mod</kbd> <kbd>Space</kbd> on the scripts tab
+(<kbd>Mod</kbd> is the Windows key).</p>
+
+<h2>First</h2>
+<table>
+<tr><td>Get online</td><td>Network icon in the bar, or <code>nmtui</code> in a terminal ("Activate a connection").</td></tr>
+<tr><td>Encrypted disk?</td><td>Open <code>DISK-ENCRYPTION.txt</code> in your home folder and store the recovery key somewhere that is
+<b>not this PC</b> (password manager on your phone, paper). Then delete the file. Without the password and without
+this key, nobody can open the disk again.</td></tr>
+<tr><td>Update</td><td>Launcher, scripts, <b>Update</b>. It shows Arch news first, if an update needs something done by hand.
+Once a week or so is fine. Restart after it when the kernel was updated.</td></tr>
+<tr><td>At home</td><td>The firewall lets nothing in until you say which network is yours. On your own Wi-Fi or cable, run
+<code>~/scripts/firewall.sh home</code> once. It is needed for KDE Connect, LocalSend, Syncthing, game streaming and
+finding printers. Don't do it on public Wi-Fi.</td></tr>
+<tr><td>Backup</td><td>Copy the files you can't lose to another disk or PC, regularly. Snapshots (below) do <b>not</b> contain your
+files.</td></tr>
+</table>
+
+<h2>Secure Boot</h2>
+<p>Only if you said yes to it in the installer. It works on and off; with an encrypted disk, turning it on means you
+no longer type the disk password at every start.</p>
+<table>
+<tr><td>1. Blue screen</td><td>It comes once, at the first start. Press a key within 10 seconds, then Enroll MOK, Continue, Yes,
+password <code>12345678</code>, Reboot. Missed it? <code>sudo secure-boot enroll</code>, then restart.</td></tr>
+<tr><td>2. Turn it on</td><td>In the BIOS (<code>systemctl reboot --firmware-setup</code> goes there). On a Surface choose
+"Microsoft &amp; 3rd party CA".</td></tr>
+<tr><td>3. Check</td><td><code>sudo secure-boot status</code>. The encrypted disk asks for its password one more time, then opens by
+itself.</td></tr>
+<tr><td>Asks again later</td><td>That can happen after a BIOS update, or after the first start of another system on this PC.
+Type the password, then run <code>sudo secure-boot tpm</code>.</td></tr>
+</table>
+
+<h2>If an update breaks something</h2>
+<p>With snapshots (the default), the system's state is saved before every update. In the menu at power-on, pick <b>Go back to an
+earlier state</b>. On a running system: launcher, scripts, <b>Snapshots</b>. Your own files stay as they are.
+The menu entry with <b>lts</b> starts a spare, older kernel; try that first if the PC won't start.</p>
+
+<h2>Make it yours</h2>
+<table>
+<tr><td>Wallpaper</td><td>Put pictures in <code>~/Pictures/Wallpapers</code>. <kbd>Mod</kbd> <kbd>T</kbd> picks one, <kbd>Mod</kbd>
+<kbd>Shift</kbd> <kbd>T</kbd> a random one. The colors follow it.</td></tr>
+<tr><td>Lock screen</td><td>Launcher, scripts, <b>Lock Screen Image</b>: a picture, the wallpaper or black.</td></tr>
+<tr><td>niri or Umbriel</td><td>If you installed both: choose at the bottom left of the login screen. Your keys and settings are nearly the
+same in both.</td></tr>
+<tr><td>All keys</td><td><kbd>Mod</kbd> <kbd>Shift</kbd> <kbd>/</kbd></td></tr>
+</table>
+
+<h2>If you have it</h2>
+<table>
+<tr><td>Fingerprint reader</td><td><code>fprintd-enroll</code>, then touch the reader until it says it is done. It opens the lock
+screen.</td></tr>
+<tr><td>Printer</td><td>Launcher, <b>Print Settings</b>, Add.</td></tr>
+<tr><td>Obsidian</td><td>The first time, choose "Trust author and enable plugins". Your notes are in
+<code>~/Documents/Notes</code>.</td></tr>
+<tr><td>Tailscale</td><td><code>sudo tailscale up --operator=$USER</code> and sign in with the link it shows.</td></tr>
+<tr><td>Sunshine</td><td>Open <code>https://localhost:47990</code> (the browser's warning is expected), make a username and password, then pair
+Moonlight with the PIN it shows.</td></tr>
+<tr><td>SSH on a laptop</td><td>If you turned SSH on, it is open on every network. <code>~/scripts/firewall.sh ssh home</code> limits it to
+home and Tailscale.</td></tr>
+<tr><td>A download you don't trust</td><td>Launcher, scripts, <b>Check Download</b>. The first time it offers to get the list of known
+malware.</td></tr>
+</table>
+
+<h2>Installing again later</h2>
+<p>The installer can put in a fresh system and keep your files ("Install Arch again and keep your files"). Settings and the
+list of programs from before are then in <code>old-system-DATE</code> in your home folder. Make a backup first anyway.</p>
+
+<p><a href="Start%20here.html">Start here</a> has the keys, help in the terminal and what to do when something is wrong.</p>
+</body>
+</html>

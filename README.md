@@ -24,7 +24,7 @@ pywal colors that follow your wallpaper, and a one-shot installer.
      by number from a list (office, creative, gaming, VMs, Docker, emulators, mic cleanup, Lossless Scaling…)
    - with the office apps: Obsidian opens a ready vault in `~/Documents/Notes` with a Home page, topics and plugins (Omnisearch,
      Homepage; [details](install/obsidian/README.md)). It asks once whether to trust it. Existing notes are left alone
-   - puts help for use **without internet** on the PC: a *Start here* page and a few free Linux books in `~/Documents/Guides`,
+   - puts help for use **without internet** on the PC: a *Start here* page, an *After installing* list and a few free Linux books in `~/Documents/Guides`,
      short examples for commands (`tldr tar`), and the whole Arch Wiki (launcher, scripts, **Arch Wiki**)
    - **snapshots** (default yes): the system's state is saved before every update, and
      [you can go back](#snapshots-go-back-after-a-bad-update) from the boot menu

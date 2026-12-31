@@ -1366,7 +1366,7 @@ info "Adding the guides"
 from=""; [[ $OFFLINE == yes ]] && from=$OFFLINE_REPO/guides
 GUIDES_OFFLINE=$OFFLINE bash "$SCRIPT_DIR/guides/get-guides.sh" "$MNT$guides" "$from" \
     || warn "some guides are missing; later: bash ~/.local/share/chezmoi/install/guides/get-guides.sh '$guides'"
-cp "$SCRIPT_DIR/guides/Start here.html" "$MNT$guides/"
+cp "$SCRIPT_DIR/guides/"*.html "$MNT$guides/"
 in_chroot "chown $USERNAME: '$(dirname "$guides")' && chown -R $USERNAME: '$guides'"
 tldr_dir=/home/$USERNAME/.cache/tealdeer/tldr-pages/pages.en
 if [[ -f "$MNT$guides/tldr-pages.en.zip" ]]; then
